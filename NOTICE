@@ -1,0 +1,6 @@
+xsbot-assistant
+Copyright 2026 ZhenForest
+
+Project-authored source is licensed under the Apache License, Version 2.0.
+The build uses xsbot-core and the dependencies in its vendor directory. Their
+original license and attribution notices are retained in xsbot-core.

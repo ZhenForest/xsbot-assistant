@@ -1,0 +1,50 @@
+# xsbot-assistant
+
+xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件，支持图片理解、天气、网页搜索、正文读取和每日定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
+
+## 构建 0.2.2
+
+准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `1330dcab48c52c6cfb117560723733457f2c9bf1`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
+
+在插件源码根目录运行以下命令。构建产物会留在命令打印的临时目录中。
+
+```sh
+set -eu
+assistant_src=$(pwd -P)
+core_repo=${CORE_REPO:-https://github.com/ZhenForest/xsbot-core.git}
+core_commit=1330dcab48c52c6cfb117560723733457f2c9bf1
+
+export GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local
+export GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 CC=gcc
+test "$(uname -s)" = Linux
+test "$(uname -m)" = x86_64
+test "$(go env GOVERSION)" = go1.27.3
+
+work=$(mktemp -d)
+git clone --no-checkout "$core_repo" "$work/core"
+git -C "$work/core" checkout --detach "$core_commit"
+mkdir -p "$work/core/examples/xsbot-assistant" "$work/out"
+cp "$assistant_src/"*.go "$work/core/examples/xsbot-assistant/"
+cd "$work/core"
+
+go test -mod=vendor -count=1 ./examples/xsbot-assistant
+go vet -mod=vendor ./examples/xsbot-assistant
+go build -mod=vendor -trimpath -buildvcs=false -o "$work/out/bot-core" ./cmd/bot-core
+go build -mod=vendor -trimpath -buildvcs=false -buildmode=plugin \
+    -o "$work/out/xsbot-assistant.so" ./examples/xsbot-assistant
+printf 'Build output: %s\n' "$work/out"
+```
+
+## 安装和配置
+
+1. 按公开 Core 的文档配置独立的 OneBot 11 协议端和 Core 运行目录。将同次构建出的 `xsbot-assistant.so` 放入该运行目录的 `plugins/`，手动启动同次构建的 `bot-core`。
+2. 在 **插件管理 → xsbot-assistant → 配置** 填写自己的模型凭据，测试模型连接。为目标群配置群人格和工具权限，按需启用图片、网页工具或每日定时任务。
+3. Core 首次注册插件时生成空 Rule。为目标群提交入站 Rule 后再测试消息。定时任务使用该群的模型、权限和记忆。
+
+模型和摘要服务会收到用于生成回复的群聊内容。启用图片理解时，相关图片会上传至配置的 Files 服务。天气、搜索和正文读取使用各自配置的服务。群记忆和插件配置保存在 Core 分配的插件数据目录中。
+
+## 发布内容与许可
+
+本仓库提供插件源码、模拟测试、构建说明和许可证。已编译产物、运行配置、群 Rule、凭据、群记忆、日志和部署资料保存在各自的构建或运行环境。
+
+项目自有源码采用 Apache-2.0。构建时原样使用固定 Core 检出的 SDK 和 vendor 依赖。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/1330dcab48c52c6cfb117560723733457f2c9bf1/THIRD_PARTY_NOTICES.md)

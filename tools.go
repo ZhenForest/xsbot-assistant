@@ -1,0 +1,160 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ZhenForest/xsbot-core/sdk"
+)
+
+type toolIdentity struct {
+	Origin, Group, ScheduleID, CallID string
+	SenderID                          int64
+}
+
+// Add read-only business capabilities in registerTools. Validation functions
+// enforce the argument and result contracts locally, before returning to the model.
+type registeredTool struct {
+	spec           toolFunction
+	readOnly       bool
+	timeout        time.Duration
+	resultLimit    int
+	checkArguments func(json.RawMessage) error
+	checkResult    func(json.RawMessage) error
+	execute        func(context.Context, *task, toolIdentity, json.RawMessage) (json.RawMessage, error)
+}
+
+type savedToolResult struct {
+	name, arguments, result string
+}
+
+func (p *assistant) registerTools() {
+	p.tools = map[string]registeredTool{}
+	p.registerWebTools()
+	p.registerWeatherTool()
+}
+
+func (p *assistant) registerTool(t registeredTool) {
+	var schema map[string]json.RawMessage
+	if _, exists := p.tools[t.spec.Name]; exists || !asciiToken(t.spec.Name, 64) ||
+		strings.Contains(t.spec.Name, ".") || t.spec.Description == "" ||
+		sdk.DecodeConfiguration(t.spec.Schema, &schema) != nil || string(schema["type"]) != `"object"` ||
+		!t.readOnly || t.timeout <= 0 || t.timeout > 15*time.Second || t.resultLimit <= 0 || t.resultLimit > 8<<10 ||
+		t.checkArguments == nil || t.checkResult == nil || t.execute == nil {
+		panic("invalid tool registration")
+	}
+	p.tools[t.spec.Name] = t
+}
+
+func (p *assistant) modelTools(names string) []modelTool {
+	out := make([]modelTool, 0)
+	for _, name := range tokens(names) {
+		if t, ok := p.tools[name]; ok {
+			out = append(out, modelTool{Type: "function", Function: t.spec})
+		}
+	}
+	return out
+}
+
+func toolError(code string) string { return `{"error":"` + code + `"}` }
+
+func validToolCallID(id string) bool {
+	return id != "" && len(id) <= 128 && !strings.ContainsAny(id, "\r\n\x00")
+}
+
+func (p *assistant) invokeTool(ctx context.Context, t *task, id, name, arguments string) (string, error) {
+	if !validToolCallID(id) {
+		return "", errors.New("invalid_call_id")
+	}
+	if err := p.checkTask(ctx, t); err != nil {
+		return "", err
+	}
+	if old, ok := t.toolResults[id]; ok {
+		if old.name != name || old.arguments != arguments {
+			return "", errors.New("conflicting_call_id")
+		}
+		if !p.toolAllowed(t, name) {
+			return toolError("not_authorized"), nil
+		}
+		return old.result, nil
+	}
+	if t.run.Usage.Tools >= 3 {
+		return "", errors.New("tool_budget_exhausted")
+	}
+	t.run.Usage.Tools++
+	result := p.executeTool(ctx, t, id, name, arguments)
+	if t.toolResults == nil {
+		t.toolResults = make(map[string]savedToolResult)
+	}
+	t.toolResults[id] = savedToolResult{name: name, arguments: arguments, result: result}
+	return result, nil
+}
+
+func (p *assistant) executeTool(ctx context.Context, t *task, id, name, arguments string) string {
+	tool, ok := p.tools[name]
+	if !ok {
+		return toolError("unknown_tool")
+	}
+	if !p.toolAllowed(t, name) {
+		return toolError("not_authorized")
+	}
+	raw := json.RawMessage(arguments)
+	var shape map[string]json.RawMessage
+	if len(raw) > 4<<10 || sdk.DecodeConfiguration(raw, &shape) != nil || tool.checkArguments(raw) != nil {
+		return toolError("invalid_arguments")
+	}
+	ctx, cancel := context.WithTimeout(ctx, tool.timeout)
+	defer cancel()
+	identity := toolIdentity{Origin: t.run.Origin, Group: t.run.Group, ScheduleID: t.run.ScheduleID, CallID: id, SenderID: t.senderID}
+	result, err := tool.execute(ctx, t, identity, raw)
+	switch {
+	case ctx.Err() != nil:
+		return toolError("tool_timeout")
+	case err != nil:
+		var status httpStatus
+		if errors.As(err, &status) {
+			return toolError(fmt.Sprintf("http_%d", status))
+		}
+		if err.Error() == "credential_missing" {
+			return toolError("credential_missing")
+		}
+		return toolError("tool_failed")
+	case len(result) > tool.resultLimit:
+		return toolError("result_too_large")
+	case !json.Valid(result) || tool.checkResult(result) != nil:
+		return toolError("invalid_result")
+	}
+	return string(result)
+}
+
+func publicLink(raw string, limit int) (string, string, bool) {
+	if len(raw) > limit || strings.ContainsAny(raw, "\r\n\t ") {
+		return "", "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", "", false
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", "", false
+	}
+	for k := range q {
+		lower := strings.ToLower(k)
+		if strings.HasPrefix(lower, "utm_") || slices.Contains([]string{"fbclid", "gclid", "spm"}, lower) {
+			q.Del(k)
+		}
+		if strings.Contains(lower, "token") || strings.Contains(lower, "secret") ||
+			strings.Contains(lower, "signature") || slices.Contains([]string{"key", "password", "auth", "credential", "sig"}, lower) {
+			return "", "", false
+		}
+	}
+	u.RawQuery, u.Fragment, u.RawFragment, u.ForceQuery = q.Encode(), "", "", false
+	return u.String(), strings.ToLower(u.Hostname()), true
+}

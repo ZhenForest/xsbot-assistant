@@ -1,0 +1,6 @@
+/build/
+/run/
+*.so
+*.log
+.env
+.env.*
