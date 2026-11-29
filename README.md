@@ -27,18 +27,23 @@ mkdir -p "$work/core/examples/xsbot-assistant" "$work/out"
 cp "$assistant_src/"*.go "$work/core/examples/xsbot-assistant/"
 cd "$work/core"
 
-go test -mod=vendor -count=1 ./examples/xsbot-assistant
-go vet -mod=vendor ./examples/xsbot-assistant
 go build -mod=vendor -trimpath -buildvcs=false -o "$work/out/bot-core" ./cmd/bot-core
 go build -mod=vendor -trimpath -buildvcs=false -buildmode=plugin \
     -o "$work/out/xsbot-assistant.so" ./examples/xsbot-assistant
 printf 'Build output: %s\n' "$work/out"
 ```
 
+需要验证 Go 代码变更时，在上述临时目录的 `core/` 下按影响范围选用测试或 `go vet`。已有适用于本次变更和目标环境的结果时直接复用。
+
+```sh
+go test -mod=vendor ./examples/xsbot-assistant
+go vet -mod=vendor ./examples/xsbot-assistant
+```
+
 ## 安装和配置
 
 1. 按公开 Core 的文档配置独立的 OneBot 11 协议端和 Core 运行目录。将同次构建出的 `xsbot-assistant.so` 放入该运行目录的 `plugins/`，手动启动同次构建的 `bot-core`。
-2. 在 **插件管理 → xsbot-assistant → 配置** 填写自己的模型凭据，测试模型连接。为目标群配置群人格和工具权限，按需启用图片、网页工具或每日定时任务。
+2. 在 **插件管理 → xsbot-assistant → 配置** 填写自己的模型凭据。首次配置、更换凭据或排障时，可按需测试模型连接。该操作会实际调用模型，可能产生费用。为目标群配置群人格和工具权限，按需启用图片、网页工具或每日定时任务。
 3. Core 首次注册插件时生成空 Rule。为目标群提交入站 Rule 后再测试消息。定时任务使用该群的模型、权限和记忆。
 
 模型和摘要服务会收到用于生成回复的群聊内容。启用图片理解时，相关图片会上传至配置的 Files 服务。天气、搜索和正文读取使用各自配置的服务。群记忆和插件配置保存在 Core 分配的插件数据目录中。
