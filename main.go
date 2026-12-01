@@ -19,7 +19,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.2.2",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.2.3",
 	Description: "群聊、工具调用与定时群消息",
 }
 
