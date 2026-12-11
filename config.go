@@ -27,11 +27,12 @@ const (
 )
 
 type groupSettings struct {
-	ID        string `json:"id"`
-	Note      string `json:"note"`
-	Persona   string `json:"persona"`
-	Knowledge string `json:"knowledge"`
-	Tools     string `json:"tools"`
+	ID               string `json:"id"`
+	Note             string `json:"note"`
+	Persona          string `json:"persona"`
+	Knowledge        string `json:"knowledge"`
+	Tools            string `json:"tools"`
+	AllowAttachments bool   `json:"allow_attachments"`
 }
 
 type scheduleForm struct {

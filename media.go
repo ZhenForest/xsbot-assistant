@@ -13,6 +13,7 @@ import (
 	_ "image/png"
 	"io"
 	"mime/multipart"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,19 +42,42 @@ func imageEnabled(c *config) bool {
 	return c.Vision && (c.Protocol != "deepseek" || c.Model == "deepseek-flash")
 }
 
-func (p *assistant) prepareChatParts(ctx context.Context, t *task) ([]memoryPart, error) {
+func (p *assistant) prepareChatParts(ctx context.Context, t *task, group groupSettings) ([]memoryPart, string, error) {
+	attachments, images := 0, 0
+	for _, part := range t.parts {
+		if part.attachment != nil {
+			attachments++
+		}
+		if part.image {
+			images++
+		}
+	}
+	if attachments > 0 && !group.AllowAttachments {
+		return nil, "attachment", errors.New("attachments_disabled")
+	}
+	if attachments > 1 {
+		return nil, "attachment", errors.New("too_many_attachments")
+	}
 	out := make([]memoryPart, 0, len(t.parts))
 	for _, part := range t.parts {
+		if part.attachment != nil {
+			file, err := p.prepareAttachment(ctx, t, *part.attachment, images)
+			if err != nil {
+				return nil, "attachment", err
+			}
+			out = append(out, file)
+			continue
+		}
 		if !part.image {
 			out = append(out, memoryPart{Type: "text", Text: part.text})
 			continue
 		}
 		if !imageEnabled(t.config) {
-			return nil, errors.New("model_vision_unsupported")
+			return nil, "media", errors.New("model_vision_unsupported")
 		}
 		upload, err := p.uploadImage(ctx, t, part.token)
 		if err != nil {
-			return nil, err
+			return nil, "media", err
 		}
 		mark := newID()
 		p.imagesMu.Lock()
@@ -64,13 +88,13 @@ func (p *assistant) prepareChatParts(ctx context.Context, t *task) ([]memoryPart
 		}
 		if len(p.images) >= 4096 {
 			p.imagesMu.Unlock()
-			return nil, errors.New("image_index_full")
+			return nil, "media", errors.New("image_index_full")
 		}
 		p.images[imageKey{t.run.Group, mark}] = upload
 		p.imagesMu.Unlock()
 		out = append(out, memoryPart{Type: "image", Mark: mark})
 	}
-	return out, nil
+	return out, "", nil
 }
 
 func (p *assistant) modelContent(t *task, parts []memoryPart, current bool) any {
@@ -96,6 +120,10 @@ func (p *assistant) modelContent(t *task, parts []memoryPart, current bool) any 
 		}
 		plain.WriteString(text)
 		blocks = append(blocks, modelPart{Type: "text", Text: text})
+		if current && (part.Type == "attachment" || part.Type == "attachment_image") {
+			blocks = append(blocks, modelPart{Type: "file", File: part.Mark, Document: part.Type == "attachment"})
+			hasFiles = true
+		}
 	}
 	if hasFiles {
 		return blocks
@@ -103,7 +131,7 @@ func (p *assistant) modelContent(t *task, parts []memoryPart, current bool) any 
 	return plain.String()
 }
 
-func (p *assistant) imageData(ctx context.Context, token string) ([]byte, error) {
+func (p *assistant) mediaData(ctx context.Context, token string, limit int64) ([]byte, error) {
 	if token == "" {
 		return nil, errors.New("media_reference_missing")
 	}
@@ -124,14 +152,14 @@ func (p *assistant) imageData(ctx context.Context, token string) ([]byte, error)
 	defer r.Close()
 	stop := context.AfterFunc(ctx, func() { _ = r.Close() })
 	defer stop()
-	b, err := io.ReadAll(io.LimitReader(r, imageLimit+1))
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if err != nil {
 		return nil, errors.New("media_read_failed")
 	}
-	if len(b) > imageLimit {
+	if int64(len(b)) > limit {
 		return nil, errors.New("media_too_large")
 	}
 	return b, nil
@@ -189,7 +217,7 @@ func (p *assistant) uploadImage(ctx context.Context, t *task, token string) (upl
 	if err := p.checkTask(ctx, t); err != nil {
 		return out, err
 	}
-	data, err := p.imageData(ctx, token)
+	data, err := p.mediaData(ctx, token, imageLimit)
 	if err != nil {
 		return out, err
 	}
@@ -197,14 +225,22 @@ func (p *assistant) uploadImage(ctx context.Context, t *task, token string) (upl
 	if err != nil {
 		return out, err
 	}
-	if err := p.checkTask(ctx, t); err != nil {
-		return out, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
+	id, expires, err := p.uploadFile(ctx, t, "image."+ext, "user_data", data, imageTTL, true)
+	if err != nil {
+		return out, err
+	}
+	return uploadedImage{ID: id, Expires: expires, Provider: imageProvider(t.config.serviceSettings)}, nil
+}
+
+func (p *assistant) uploadFile(ctx context.Context, t *task, filename, purpose string, data []byte, ttl time.Duration, requireOriginalSize bool) (string, time.Time, error) {
+	if err := p.checkTask(ctx, t); err != nil {
+		return "", time.Time{}, err
+	}
 	address, key := t.config.files()
 	if key == "" {
-		return out, errors.New("credential_missing")
+		return "", time.Time{}, errors.New("credential_missing")
 	}
 	started := p.now()
 	reader, writer := io.Pipe()
@@ -213,42 +249,48 @@ func (p *assistant) uploadImage(ctx context.Context, t *task, token string) (upl
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		writer.CloseWithError(writeImageForm(form, ext, data))
+		writer.CloseWithError(writeFileForm(form, filename, purpose, data, ttl))
 	}()
 	defer func() { _ = reader.Close(); <-done }()
 	body, err := limitResponse(ctx, p.client, address+"/files", key, contentType, reader, 64<<10)
 	if err != nil {
-		return out, err
+		return "", time.Time{}, err
 	}
 	var f struct {
 		ID      string `json:"id"`
 		Object  string `json:"object"`
-		Bytes   int64  `json:"bytes"`
+		Bytes   *int64 `json:"bytes"`
 		Created int64  `json:"created_at"`
 		Expires int64  `json:"expires_at"`
+		Purpose string `json:"purpose"`
 	}
 	if json.Unmarshal(body, &f) != nil || !strings.HasPrefix(f.ID, "file-api-") ||
-		!asciiToken(strings.TrimPrefix(f.ID, "file-api-"), 128) || f.Bytes != int64(len(data)) ||
-		f.Object != "file" || f.Created <= 0 || f.Created > 1<<40 || f.Expires-f.Created != int64(imageTTL/time.Second) {
-		return out, errors.New("invalid_file_response")
+		!asciiToken(strings.TrimPrefix(f.ID, "file-api-"), 128) || f.Object != "file" || f.Purpose != "" && f.Purpose != purpose {
+		return "", time.Time{}, errors.New("invalid_file_response")
+	}
+	if f.Bytes == nil || *f.Bytes < 0 || requireOriginalSize && *f.Bytes != int64(len(data)) {
+		return "", time.Time{}, errors.New("invalid_file_size")
+	}
+	if f.Created <= 0 || f.Created > 1<<40 || f.Expires != f.Created+int64(ttl/time.Second) {
+		return "", time.Time{}, errors.New("invalid_file_expiration")
 	}
 	expires := time.Unix(f.Expires, 0)
-	if limit := started.Add(imageTTL); limit.Before(expires) {
+	if limit := started.Add(ttl); limit.Before(expires) {
 		expires = limit
 	}
 	if !p.now().Before(expires) {
-		return out, errors.New("remote_file_expired")
+		return "", time.Time{}, errors.New("remote_file_expired")
 	}
-	return uploadedImage{ID: f.ID, Expires: expires, Provider: imageProvider(t.config.serviceSettings)}, nil
+	return f.ID, expires, nil
 }
 
-func writeImageForm(form *multipart.Writer, ext string, data []byte) error {
-	for _, field := range [][2]string{{"purpose", "user_data"}, {"expires_after[anchor]", "created_at"}, {"expires_after[seconds]", "7200"}} {
+func writeFileForm(form *multipart.Writer, filename, purpose string, data []byte, ttl time.Duration) error {
+	for _, field := range [][2]string{{"purpose", purpose}, {"expires_after[anchor]", "created_at"}, {"expires_after[seconds]", strconv.FormatInt(int64(ttl/time.Second), 10)}} {
 		if err := form.WriteField(field[0], field[1]); err != nil {
 			return err
 		}
 	}
-	f, err := form.CreateFormFile("file", "image."+ext)
+	f, err := form.CreateFormFile("file", filename)
 	if err != nil {
 		return err
 	}

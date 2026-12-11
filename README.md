@@ -1,8 +1,8 @@
 # xsbot-assistant
 
-xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件，支持图片理解、天气、网页搜索、正文读取和每日定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
+xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件，支持图片理解、文件附件问答、天气、网页搜索、正文读取和每日定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
 
-## 构建 0.2.3
+## 构建 0.2.6
 
 准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `1330dcab48c52c6cfb117560723733457f2c9bf1`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
 
@@ -46,7 +46,21 @@ go vet -mod=vendor ./examples/xsbot-assistant
 2. 在 **插件管理 → xsbot-assistant → 配置** 填写自己的模型凭据。首次配置、更换凭据或排障时，可按需测试模型连接。该操作会实际调用模型，可能产生费用。为目标群配置群人格和工具权限，按需启用图片、网页工具或每日定时任务。会话身份、关系和说话方式由群人格设定。
 3. Core 首次注册插件时生成空 Rule。为目标群提交入站 Rule 后再测试消息。定时任务使用该群的模型、权限和记忆。
 
-模型和摘要服务会收到用于生成回复的群聊内容。启用图片理解时，相关图片会上传至配置的 Files 服务。天气、搜索和正文读取使用各自配置的服务。群记忆和插件配置保存在 Core 分配的插件数据目录中。
+## 群聊触发与附件
+
+Core Rule 放行后，直接 @ 机器人并发送正文、QQ 黄脸或图片即可触发回复。只 @ 并引用一条有内容的消息也可触发。只有空白 @ 时保持静默。
+
+在目标群启用「允许解析文件附件」后，回复文件消息、直接 @ 机器人并提问。一次读取一份附件，省略问题时默认概述文件。原件上限为 20 MiB，并受 Core 媒体配置限制。
+
+| 文件 | 处理方式 |
+| --- | --- |
+| PDF、Word、PowerPoint、BMP、TIFF | 通过 DeepSeek Files 图文解析。 |
+| 纯文本、Excel（XLS、XLSX）、电子书（EPUB、MOBI） | 通过 DeepSeek Files 作为 `user_data` 上传。 |
+| JPEG、PNG、GIF、WebP | 使用原生图片理解。作为 QQ 文件发送时，同时开启附件解析和图片理解。 |
+
+文档、表格、电子书和纯文本使用 `deepseek` 协议和 `deepseek-flash`。QQ 文件附件有效期为 1 小时，文件 ID 仅用于本轮问答。普通 QQ 图片消息的有效期为 2 小时。 [DeepSeek 文件格式与解析](https://api-docs.deepseek.com/zh-cn/guides/document_parsing/)
+
+模型和摘要服务会收到用于生成回复的群聊内容。启用图片理解或附件解析后，相关图片和附件会上传至配置的 Files 服务。天气、搜索和正文读取使用各自配置的服务。群记忆和插件配置保存在 Core 分配的插件数据目录中。
 
 ## 发布内容与许可
 

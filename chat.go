@@ -13,9 +13,10 @@ import (
 )
 
 type chatPart struct {
-	text  string
-	image bool
-	token string
+	text       string
+	image      bool
+	token      string
+	attachment *incomingAttachment
 }
 
 var messageZone = time.FixedZone("CST", 8*60*60)
@@ -53,7 +54,7 @@ func chatInput(m sdk.Message, now time.Time, sender string) ([]chatPart, error) 
 	}
 	parts := []chatPart{{text: "[发言者：" + sender + "]\n"}}
 	var segs, text, images, tokensSize int
-	var triggers bool
+	var triggers, hasQuestion, hasAttachment, hasQuotedContent bool
 	var add func(sdk.Segment, bool) error
 	add = func(s sdk.Segment, quoted bool) error {
 		segs++
@@ -66,6 +67,7 @@ func chatInput(m sdk.Message, now time.Time, sender string) ([]chatPart, error) 
 			if strings.TrimSpace(s.Text) != "" {
 				parts = append(parts, chatPart{text: strings.Clone(s.Text)})
 				triggers = triggers || !quoted
+				hasQuestion = hasQuestion || !quoted
 			}
 		case sdk.Face:
 			parts = append(parts, chatPart{text: sdk.QQFaceText(s)})
@@ -103,13 +105,27 @@ func chatInput(m sdk.Message, now time.Time, sender string) ([]chatPart, error) 
 				header += "，消息时间：" + ts.Format(time.RFC3339)
 			}
 			parts = append(parts, chatPart{text: header + "]\n"})
+			before := len(parts)
 			for _, q := range s.Quoted.Segments {
 				if err := add(q, true); err != nil {
 					return err
 				}
 			}
+			hasQuotedContent = hasQuotedContent || len(parts) > before
 			parts = append(parts, chatPart{text: "\n[引用结束]\n"})
-		case sdk.Record, sdk.File, sdk.Video, sdk.MarketFace, sdk.Forward, sdk.Card, sdk.XML, sdk.Markdown:
+		case sdk.File:
+			if !m.WasAtBot {
+				parts = append(parts, chatPart{text: "[含未读取的消息段]"})
+				break
+			}
+			attachment := captureAttachment(s)
+			tokensSize += len(attachment.token)
+			if tokensSize > 64<<10 {
+				return errors.New("input_too_large")
+			}
+			parts = append(parts, chatPart{attachment: &attachment})
+			hasAttachment, triggers = true, true
+		case sdk.Record, sdk.Video, sdk.MarketFace, sdk.Forward, sdk.Card, sdk.XML, sdk.Markdown:
 			parts = append(parts, chatPart{text: "[含未读取的消息段]"})
 		}
 		return nil
@@ -119,8 +135,13 @@ func chatInput(m sdk.Message, now time.Time, sender string) ([]chatPart, error) 
 			return nil, err
 		}
 	}
-	if !triggers {
+	if !triggers && !(m.WasAtBot && hasQuotedContent) {
 		return nil, errors.New("no_chat_content")
+	}
+	if hasAttachment && !hasQuestion {
+		parts = append(parts, chatPart{text: "\n请概述这份附件的主要内容。"})
+	} else if m.WasAtBot && hasQuotedContent && !hasQuestion {
+		parts = append(parts, chatPart{text: "\n请回应上面引用的发言。"})
 	}
 	stamp, ok := messageTime(m)
 	label := "消息时间"
@@ -165,9 +186,9 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 		p.chatFailure(ctx, t, "model", errors.New("credential_missing"))
 		return
 	}
-	current, err := p.prepareChatParts(ctx, t)
+	current, phase, err := p.prepareChatParts(ctx, t, g)
 	if err != nil {
-		p.chatFailure(ctx, t, "media", err)
+		p.chatFailure(ctx, t, phase, err)
 		return
 	}
 	m, err = p.compress(ctx, t, g, m, current)
@@ -181,6 +202,14 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 	if err != nil {
 		p.chatFailure(ctx, t, phase, err)
 		return
+	}
+	// Preserve the question, attachment label and visible reply. The file
+	// reference and document-derived tool/analysis context are task-local.
+	for i, part := range current {
+		if part.Type == "attachment" || part.Type == "attachment_image" {
+			current[i] = memoryPart{Type: "text", Text: part.Text}
+			reply.reasoning = nil
+		}
 	}
 	p.publish(ctx, t, replyParts(t.ref, reply.text), func(confirmed time.Time) error {
 		return p.appendMemory(t.target, m, memoryEntry{
@@ -202,6 +231,8 @@ func (p *assistant) chatFailure(ctx context.Context, t *task, phase string, err 
 	text := "暂时无法完成这次回复。管理员可在插件管理页查看原因。"
 	if phase == "media" {
 		text = "这次无法读取或理解图片。请重新发送图片，或请管理员查看媒体设置。"
+	} else if phase == "attachment" {
+		text = attachmentFailureText(err)
 	}
 	p.publish(ctx, t, replyParts(t.ref, text), nil)
 }
@@ -231,6 +262,9 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 		}
 		reply, err := p.complete(ctx, t, messages, tools, t.config.MaxTokens)
 		if err != nil {
+			if slices.ContainsFunc(t.parts, isAttachmentPart) && (errors.Is(err, httpStatus(400)) || errors.Is(err, httpStatus(413))) {
+				return chatAnswer{}, "attachment", errors.New("attachment_model_rejected")
+			}
 			return chatAnswer{}, "model", err
 		}
 		if text, ok := finalText(reply, 64<<10); ok {

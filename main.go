@@ -19,7 +19,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.2.3",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.2.6",
 	Description: "群聊、工具调用与定时群消息",
 }
 
@@ -504,7 +504,8 @@ func (p *assistant) publishConfig(c *config) {
 			p.epochs[g.ID]++
 		}
 		for _, t := range p.active {
-			if t.run.Group == g.ID && (!ok || permissionRemoved(g.Tools, newGroup.Tools)) {
+			attachmentsRevoked := g.AllowAttachments && !newGroup.AllowAttachments && slices.ContainsFunc(t.parts, isAttachmentPart)
+			if t.run.Group == g.ID && (!ok || permissionRemoved(g.Tools, newGroup.Tools) || attachmentsRevoked) {
 				t.cancel()
 			}
 		}

@@ -14,9 +14,10 @@ import (
 )
 
 type modelPart struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
-	File string `json:"file_id,omitempty"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	File     string `json:"file_id,omitempty"`
+	Document bool   `json:"-"`
 }
 
 type modelMessage struct {
