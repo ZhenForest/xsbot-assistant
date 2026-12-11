@@ -16,21 +16,22 @@ import (
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
-func TestAttachmentPurpose(t *testing.T) {
-	office := func(main string) []byte {
-		t.Helper()
-		var buf bytes.Buffer
-		w := zip.NewWriter(&buf)
-		for _, name := range []string{"[Content_Types].xml", main} {
-			if _, err := w.Create(name); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := w.Close(); err != nil {
+func officeAttachmentFixture(t *testing.T, main string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, name := range []string{"[Content_Types].xml", main} {
+		if _, err := w.Create(name); err != nil {
 			t.Fatal(err)
 		}
-		return buf.Bytes()
 	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestAttachmentPurpose(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		data    []byte
@@ -40,16 +41,60 @@ func TestAttachmentPurpose(t *testing.T) {
 		{"scan.pdf", []byte("%PDF-1.7\n"), "rich_layout_recognition", false},
 		{"scan.tiff", []byte("II\x2a\x00\x08\x00\x00\x00"), "rich_layout_recognition", false},
 		{"renamed.pdf", []byte("\x89PNG\r\n\x1a\n"), "user_data", true},
-		{"renamed.bin", office("ppt/presentation.xml"), "rich_layout_recognition", false},
-		{"renamed.pdf", office("xl/workbook.xml"), "user_data", false},
+		{"renamed.bin", officeAttachmentFixture(t, "ppt/presentation.xml"), "rich_layout_recognition", false},
+		{"renamed.pdf", officeAttachmentFixture(t, "xl/workbook.xml"), "user_data", false},
 		{"README", []byte("文字\n"), "user_data", false},
 		{"script.txt", []byte("some text\x00binary contents"), "", false},
-		{"archive.zip", office("unknown.xml"), "", false},
+		{"archive.zip", officeAttachmentFixture(t, "unknown.xml"), "", false},
 	} {
 		got, image, err := attachmentPurpose(tc.name, tc.data)
 		if got != tc.purpose || image != tc.image || (err != nil) != (tc.purpose == "") {
 			t.Errorf("%s classified as (%q, %t, %v), want (%q, %t)", tc.name, got, image, err, tc.purpose, tc.image)
 		}
+	}
+}
+
+func TestSpreadsheetAttachmentAcceptsParsedSize(t *testing.T) {
+	spreadsheet := officeAttachmentFixture(t, "xl/workbook.xml")
+	h := &fakeHost{dir: t.TempDir(), media: func(sdk.Resource) (sdk.MediaHandle, error) {
+		return &fakeMedia{data: spreadsheet, released: &atomic.Bool{}}, nil
+	}}
+	p := pluginForTest(t, h, nil, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/files":
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				return nil, err
+			}
+			defer r.MultipartForm.RemoveAll()
+			if purpose := r.FormValue("purpose"); purpose != "user_data" {
+				t.Errorf("unexpected upload purpose %q", purpose)
+			}
+			now := time.Now().Unix()
+			return jsonResponse(fmt.Sprintf(`{"object":"file","id":"file-api-sheet","bytes":%d,"created_at":%d,"expires_at":%d}`, len(spreadsheet)+1, now, now+3600)), nil
+		case "/chat/completions":
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			if !bytes.Contains(body, []byte(`"type":"file","file_id":"file-api-sheet"`)) {
+				t.Errorf("spreadsheet missing from model request: %s", body)
+			}
+			return modelText("表格摘要"), nil
+		default:
+			return nil, fmt.Errorf("unexpected endpoint %s", r.URL.Path)
+		}
+	})
+	configureTest(t, p, func(f *configForm) {
+		f.ModelKey = "simulated"
+		f.Groups = []groupSettings{{ID: "103", AllowAttachments: true}}
+	})
+	name := "清单.xlsx"
+	m := groupMessage(85, "")
+	m.Segments = []sdk.Segment{{Kind: sdk.File, Resource: &sdk.Resource{Token: "xlsx"},
+		Metadata: map[string]sdk.Scalar{"file": {String: &name}}}}
+	deliverTest(t, p, m)
+	if r := terminalRun(t, p, "103", stableID("chat:group-103:85")); r.Memory != "memory_committed" {
+		t.Fatalf("spreadsheet turn did not commit: %#v", r)
 	}
 }
 

@@ -4,7 +4,7 @@ xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 Q
 
 ## 构建 0.2.6
 
-准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `1330dcab48c52c6cfb117560723733457f2c9bf1`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
+准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `7dc56fd0b931f078e926a4449511c0dec93aa2ce`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
 
 在插件源码根目录运行以下命令。构建产物会留在命令打印的临时目录中。
 
@@ -12,7 +12,7 @@ xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 Q
 set -eu
 assistant_src=$(pwd -P)
 core_repo=${CORE_REPO:-https://github.com/ZhenForest/xsbot-core.git}
-core_commit=1330dcab48c52c6cfb117560723733457f2c9bf1
+core_commit=7dc56fd0b931f078e926a4449511c0dec93aa2ce
 
 export GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local
 export GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 CC=gcc
@@ -50,7 +50,7 @@ go vet -mod=vendor ./examples/xsbot-assistant
 
 Core Rule 放行后，直接 @ 机器人并发送正文、QQ 黄脸或图片即可触发回复。只 @ 并引用一条有内容的消息也可触发。只有空白 @ 时保持静默。
 
-在目标群启用「允许解析文件附件」后，回复文件消息、直接 @ 机器人并提问。一次读取一份附件，省略问题时默认概述文件。原件上限为 20 MiB，并受 Core 媒体配置限制。
+「允许解析文件附件」默认关闭，按群启用。可以回复一条文件消息并直接 @ 机器人，也可以在同一条消息里直接 @ 机器人并发送附件。一次读取一份附件，省略问题时默认概述文件。原件上限为 20 MiB，并受 Core 媒体配置限制。
 
 | 文件 | 处理方式 |
 | --- | --- |
@@ -66,4 +66,4 @@ Core Rule 放行后，直接 @ 机器人并发送正文、QQ 黄脸或图片即�
 
 本仓库提供插件源码、模拟测试、构建说明和许可证。已编译产物、运行配置、群 Rule、凭据、群记忆、日志和部署资料保存在各自的构建或运行环境。
 
-项目自有源码采用 Apache-2.0。构建时原样使用固定 Core 检出的 SDK 和 vendor 依赖。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/1330dcab48c52c6cfb117560723733457f2c9bf1/THIRD_PARTY_NOTICES.md)
+项目自有源码采用 Apache-2.0。构建时原样使用固定 Core 检出的 SDK 和 vendor 依赖。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/7dc56fd0b931f078e926a4449511c0dec93aa2ce/THIRD_PARTY_NOTICES.md)
