@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -54,6 +55,70 @@ func TestWebLinkOnRequest(t *testing.T) {
 				t.Fatalf("internal URL: %+v %v", mem, err)
 			}
 		})
+	}
+}
+
+func TestToolPromptPermissions(t *testing.T) {
+	p := newAssistant()
+	c := defaultConfig()
+	names := []string{nativeSearch, nativeRead, webSearchToolName, webFetchToolName, weatherToolName}
+	for mask := 0; mask < 1<<len(names); mask++ {
+		var enabled []string
+		for i, name := range names {
+			if mask&(1<<i) != 0 {
+				enabled = append(enabled, name)
+			}
+		}
+		g := groupSettings{Tools: strings.Join(enabled, ","), Persona: "用短句"}
+		for _, thinking := range []bool{false, true} {
+			for _, vision := range []bool{false, true} {
+				c.Thinking, c.Vision = thinking, vision
+				messages := p.messagesFor(&task{config: &c}, g, emptyMemory(), nil)
+				system := messages[0].Content.(string)
+				search := slices.Contains(enabled, nativeSearch) || slices.Contains(enabled, webSearchToolName)
+				deep := thinking && slices.Contains(enabled, nativeSearch)
+				read := slices.Contains(enabled, nativeRead) && !deep
+				fetch := slices.Contains(enabled, webFetchToolName)
+				for text, want := range map[string]bool{
+					"【当前可用能力】":   mask != 0,
+					"【联网查询原则】":   search || read || fetch,
+					"【网页回复】":     search || read || fetch,
+					"可以联网搜索":     search,
+					"先主动搜索":      search,
+					"以图搜图":       vision && slices.Contains(enabled, nativeSearch),
+					"打开搜索结果":     deep,
+					"前 10 个不同":   read,
+					"先读取可用链接":    read || fetch,
+					"web_search": slices.Contains(enabled, webSearchToolName),
+					"web_fetch":  fetch,
+					"逐日天气":       slices.Contains(enabled, weatherToolName),
+				} {
+					if strings.Contains(system, text) != want {
+						t.Fatalf("tools=%v thinking=%t vision=%t: want %q present=%t in %s", enabled, thinking, vision, text, want, system)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestNativeSearchPromptWithOldDenial(t *testing.T) {
+	p := newAssistant()
+	c := defaultConfig()
+	g := groupSettings{Persona: "用短句", Tools: "deepseek_web_search,deepseek_read_url"}
+	m := memoryFile{Entries: []memoryEntry{{User: []memoryPart{{Type: "text", Text: "你能上网吗？"}}, Assistant: "我不能联网。"}}}
+	current := []memoryPart{{Type: "text", Text: "这个游戏最近更新了什么？"}}
+	messages := p.messagesFor(&task{config: &c}, g, m, current)
+	if len(messages) != 4 || messages[2].Content != m.Entries[0].Assistant || messages[3].Content != current[0].Text {
+		t.Fatalf("unexpected conversation: %+v", messages)
+	}
+	system := messages[0].Content.(string)
+	for _, part := range []string{"【群人格】\n用短句", "【当前可用能力】", "以本轮能力为准", "【联网查询原则】", "先主动搜索", "不要未经尝试", "私人信息", "不必搜索", "不要假装查过", "【网页回复】"} {
+		var ok bool
+		_, system, ok = strings.Cut(system, part)
+		if !ok {
+			t.Fatalf("missing or misplaced %q: %s", part, messages[0].Content)
+		}
 	}
 }
 

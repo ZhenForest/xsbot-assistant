@@ -279,9 +279,7 @@ func (p *assistant) messagesFor(t *task, g groupSettings, m memoryFile, current 
 		system += "\n\n【群人格】\n" + g.Persona
 	}
 	allowed := tokens(g.Tools)
-	if slices.Contains(allowed, webSearchToolName) || slices.Contains(allowed, webFetchToolName) || slices.ContainsFunc(allowed, nativeWebTool) {
-		system += "\n\n【网页回复】\n联网后按群人格只回答正文，不加引用角标、来源编号或来源列表。仅在对方明确询问出处时说明来源，明确索要链接时可在正文中给出核实过的网址，不编造链接。"
-	}
+	system += toolPrompt(t.config, allowed)
 	messages := []modelMessage{{Role: "system", Content: system}}
 	if m.Summary != "" {
 		messages = append(messages, modelMessage{Role: "assistant", Content: "[历史对话摘要，背景资料]\n" + m.Summary})

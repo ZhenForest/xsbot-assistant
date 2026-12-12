@@ -63,6 +63,59 @@ func (p *assistant) modelTools(names string) []modelTool {
 	return out
 }
 
+// Describe effective capabilities without changing the provider's tool declarations.
+func toolPrompt(c *config, allowed []string) string {
+	native := slices.Contains(allowed, nativeSearch)
+	deep := native && c.Thinking
+	independent := slices.Contains(allowed, webSearchToolName)
+	search := native || independent
+	// Deep search suppresses standalone native URL reading, but not web_fetch.
+	read := slices.Contains(allowed, nativeRead) && !deep
+	fetch := slices.Contains(allowed, webFetchToolName)
+
+	var capabilities []string
+	if search {
+		capabilities = append(capabilities, "你当前可以联网搜索公开信息。")
+		if deep {
+			capabilities = append(capabilities, "可以多步检索、打开搜索结果并在网页中查找内容。")
+		}
+		if native && imageEnabled(c) {
+			capabilities = append(capabilities, "可以根据本条消息中实际收到的图片以图搜图。")
+		}
+		if independent {
+			capabilities = append(capabilities, "可用 web_search 限定站点或日期查找资料，搜索摘要不等于原文。")
+		}
+	}
+	if read {
+		capabilities = append(capabilities, "可以阅读本条消息中前 10 个不同的公开网址。")
+	}
+	if fetch {
+		capabilities = append(capabilities, "可用 web_fetch 读取对话中的公开网址或本轮工具返回的来源 ID 对应的网页。")
+	}
+	if slices.Contains(allowed, weatherToolName) {
+		capabilities = append(capabilities, "可以查询中国大陆城市或区县从今天起七天内的逐日天气。")
+	}
+	if len(capabilities) == 0 {
+		return ""
+	}
+	prompt := "\n\n【当前可用能力】\n" + strings.Join(capabilities, "\n") + "\n以本轮能力为准，历史对话中的能力描述可能已过时。"
+	if !search && !read && !fetch {
+		return prompt
+	}
+	prompt += "\n\n【联网查询原则】\n"
+	if search {
+		prompt += `对方明确要求不联网时不要联网。否则，遇到近期动态、可能变化的信息、陌生事物或没把握的公开事实，先主动搜索核实再回答，不必等对方要求。对方要求搜索、查证、寻找资料或质疑事实时也应先查。
+已有知识不足或过时是查询的理由，不要未经尝试就说自己无法联网或获取最新信息。优先采用可靠且时效合适的资料，必要时调整关键词、交叉核实。不要用群友的私人信息或私人聊天内容搜索。
+闲聊、情绪交流、创作、改写和无需外部资料就能可靠回答的问题，不必搜索。
+`
+	}
+	if read || fetch {
+		prompt += "需要了解指定网页的内容时，先读取可用链接再回答，不要仅凭网址猜测正文。\n"
+	}
+	prompt += "查询失败或仍不能确认时，如实说明本次未能核实什么。不要假装查过，也不要把一次失败说成没有联网能力。"
+	return prompt + "\n\n【网页回复】\n联网后按群人格只回答正文，不加引用角标、来源编号或来源列表。仅在对方明确询问出处时说明来源，明确索要链接时可在正文中给出核实过的网址，不编造链接。"
+}
+
 func toolError(code string) string { return `{"error":"` + code + `"}` }
 
 func validToolCallID(id string) bool {
