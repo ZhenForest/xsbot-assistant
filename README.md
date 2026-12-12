@@ -2,9 +2,9 @@
 
 xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件，支持图片理解、文件附件问答、天气、网页搜索、正文读取和每日定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
 
-## 构建 0.2.6
+## 构建 0.2.7
 
-准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `7dc56fd0b931f078e926a4449511c0dec93aa2ce`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
+准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `91a76feacfc357fee2d91848b60359af062869c3`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
 
 在插件源码根目录运行以下命令。构建产物会留在命令打印的临时目录中。
 
@@ -12,7 +12,7 @@ xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 Q
 set -eu
 assistant_src=$(pwd -P)
 core_repo=${CORE_REPO:-https://github.com/ZhenForest/xsbot-core.git}
-core_commit=7dc56fd0b931f078e926a4449511c0dec93aa2ce
+core_commit=91a76feacfc357fee2d91848b60359af062869c3
 
 export GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local
 export GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 CC=gcc
@@ -46,6 +46,12 @@ go vet -mod=vendor ./examples/xsbot-assistant
 2. 在 **插件管理 → xsbot-assistant → 配置** 填写自己的模型凭据。首次配置、更换凭据或排障时，可按需测试模型连接。该操作会实际调用模型，可能产生费用。为目标群配置群人格和工具权限，按需启用图片、网页工具或每日定时任务。会话身份、关系和说话方式由群人格设定。
 3. Core 首次注册插件时生成空 Rule。为目标群提交入站 Rule 后再测试消息。定时任务使用该群的模型、权限和记忆。
 
+## 配置页
+
+在「基本配置」填写服务地址和凭据，在「数值参数」调整预算、历史轮数和超时。「群聊配置」和「每日定时任务」可逐项展开，超过 5 项时可按群号、备注或执行时间筛选。切换分区保留草稿，「保存并生效」一次提交全部配置，筛选隐藏的条目也会保留。
+
+保存后在「管理操作」测试连接、查询运行或管理记忆。若提示已保存但重新读取失败，请重新打开配置。0.2.7 会拒绝漏传已有定时任务列表的保存请求，主动删除全部任务仍可提交空列表。
+
 ## 群聊触发与附件
 
 Core Rule 放行后，直接 @ 机器人并发送正文、QQ 黄脸或图片即可触发回复。只 @ 并引用一条有内容的消息也可触发。只有空白 @ 时保持静默。
@@ -66,4 +72,4 @@ Core Rule 放行后，直接 @ 机器人并发送正文、QQ 黄脸或图片即�
 
 本仓库提供插件源码、模拟测试、构建说明和许可证。已编译产物、运行配置、群 Rule、凭据、群记忆、日志和部署资料保存在各自的构建或运行环境。
 
-项目自有源码采用 Apache-2.0。构建时原样使用固定 Core 检出的 SDK 和 vendor 依赖。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/7dc56fd0b931f078e926a4449511c0dec93aa2ce/THIRD_PARTY_NOTICES.md)
+项目自有源码采用 Apache-2.0。构建时原样使用固定 Core 检出的 SDK 和 vendor 依赖。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/91a76feacfc357fee2d91848b60359af062869c3/THIRD_PARTY_NOTICES.md)

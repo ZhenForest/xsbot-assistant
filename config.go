@@ -210,12 +210,21 @@ func (p *assistant) validateTools(s string) bool {
 }
 
 func (p *assistant) validateConfig(c *config) error {
-	if c.Version != 1 || !opaqueID(c.Revision) || c.Groups == nil || c.Schedules == nil ||
-		len(c.Groups) > 100 || len(c.Schedules) > 32 {
-		return errors.New("配置版本、修订或条目数量无效")
+	if c.Version != 1 || !opaqueID(c.Revision) || c.Groups == nil || c.Schedules == nil {
+		return errors.New("配置版本、修订或列表无效")
 	}
-	if !validateURL(c.ModelURL) || !validateURL(c.SearchURL) || c.FilesURL != "" && !validateURL(c.FilesURL) {
-		return errors.New("服务地址须为不含凭据、查询和片段的 HTTPS 基址")
+	if len(c.Groups) > 100 || len(c.Schedules) > 32 {
+		return errors.New("群聊配置最多 100 个群，每日定时任务最多 32 项")
+	}
+	for _, endpoint := range []struct {
+		label, url string
+		optional   bool
+	}{
+		{"模型", c.ModelURL, false}, {"Search / Fetch", c.SearchURL, false}, {"Files", c.FilesURL, true},
+	} {
+		if !(endpoint.optional && endpoint.url == "") && !validateURL(endpoint.url) {
+			return fmt.Errorf("%s 基址须使用 HTTPS，不能包含账号、查询参数或片段", endpoint.label)
+		}
 	}
 	for _, key := range []string{c.ModelKey, c.SearchKey, c.FilesKey, c.WeatherKey} {
 		if len(key) > 4096 || strings.IndexFunc(key, func(r rune) bool { return r <= 32 || r > 126 }) >= 0 {
@@ -235,13 +244,23 @@ func (p *assistant) validateConfig(c *config) error {
 			return errors.New("请填写至少一个天气来源")
 		}
 	}
-	if (c.Protocol != "deepseek" && c.Protocol != "compatible") || c.Model == "" || len(c.Model) > 128 ||
-		strings.IndexFunc(c.Model, unicode.IsSpace) >= 0 || !slices.Contains([]string{"low", "high", "max"}, c.Effort) {
-		return errors.New("模型、协议或思考强度无效")
+	if c.Protocol != "deepseek" && c.Protocol != "compatible" {
+		return errors.New("模型协议须为 deepseek 或 compatible")
 	}
-	if c.InputBudget < 4096 || c.InputBudget > maxInputBudget || c.MaxTokens < 64 || c.MaxTokens > 65536 ||
-		c.ChatSeconds < 1 || c.ChatSeconds > 900 {
-		return errors.New("预算超出支持范围")
+	if c.Model == "" || len(c.Model) > 128 || strings.IndexFunc(c.Model, unicode.IsSpace) >= 0 {
+		return errors.New("模型名称须为 1—128 字节，不能包含空白字符")
+	}
+	if !slices.Contains([]string{"low", "high", "max"}, c.Effort) {
+		return errors.New("思考强度须为 low、high 或 max")
+	}
+	if c.InputBudget < 4096 || c.InputBudget > maxInputBudget {
+		return fmt.Errorf("聊天输入预算须为 4096—%d", maxInputBudget)
+	}
+	if c.MaxTokens < 64 || c.MaxTokens > 65536 {
+		return errors.New("最大生成 Token 须为 64—65536")
+	}
+	if c.ChatSeconds < 1 || c.ChatSeconds > 900 {
+		return errors.New("聊天总期限须为 1—900 秒")
 	}
 	if c.MaxRounds < 2 || c.MaxRounds > maxHistoryRounds || c.KeepRounds < 1 || c.KeepRounds >= c.MaxRounds {
 		return fmt.Errorf("历史轮数上限须为 2—%d，保留轮数须至少为 1 且小于上限", maxHistoryRounds)
@@ -250,25 +269,40 @@ func (p *assistant) validateConfig(c *config) error {
 		return fmt.Errorf("摘要输出预算须为 64—%d Token", maxSummaryTokens)
 	}
 	groups, schedules := map[string]bool{}, map[string]bool{}
-	for _, g := range c.Groups {
-		if _, err := groupTarget(g.ID); err != nil || groups[g.ID] || len(g.Note) > 1024 ||
-			len(g.Persona) > 16<<10 || len(g.Knowledge) > 32<<10 || !p.validateTools(g.Tools) {
-			return errors.New("群配置重复、过长或含未知工具")
+	for i, g := range c.Groups {
+		if _, err := groupTarget(g.ID); err != nil {
+			return fmt.Errorf("群聊配置第 %d 项，%w", i+1, err)
+		}
+		if groups[g.ID] {
+			return fmt.Errorf("群聊配置第 %d 项，群号与前面的配置重复", i+1)
+		}
+		if len(g.Note) > 1024 || len(g.Persona) > 16<<10 || len(g.Knowledge) > 32<<10 {
+			return fmt.Errorf("群聊配置第 %d 项，备注、群人格和群背景分别限 1、16 和 32 KiB", i+1)
+		}
+		if !p.validateTools(g.Tools) {
+			return fmt.Errorf("群聊配置第 %d 项，允许的工具含未知名称", i+1)
 		}
 		groups[g.ID] = true
 	}
-	for _, s := range c.Schedules {
-		if _, err := groupTarget(s.Group); err != nil || s.Enabled && !groups[s.Group] || schedules[s.ID] ||
-			!opaqueID(s.ID) || !opaqueID(s.Revision) || s.Since.IsZero() ||
-			strings.TrimSpace(s.Prompt) == "" || !utf8.ValidString(s.Prompt) || len(s.Prompt) > 32<<10 {
-			return errors.New("定时任务的群、消息或标识无效")
+	for i, s := range c.Schedules {
+		if _, err := groupTarget(s.Group); err != nil {
+			return fmt.Errorf("每日定时任务第 %d 项，%w", i+1, err)
+		}
+		if s.Enabled && !groups[s.Group] {
+			return fmt.Errorf("每日定时任务第 %d 项，启用前请先在群聊配置中添加目标群", i+1)
+		}
+		if schedules[s.ID] || !opaqueID(s.ID) || !opaqueID(s.Revision) || s.Since.IsZero() {
+			return fmt.Errorf("每日定时任务第 %d 项，任务标识重复或无效", i+1)
+		}
+		if strings.TrimSpace(s.Prompt) == "" || !utf8.ValidString(s.Prompt) || len(s.Prompt) > 32<<10 {
+			return fmt.Errorf("每日定时任务第 %d 项，请填写不超过 32 KiB 的定时消息", i+1)
 		}
 		schedules[s.ID] = true
-		if _, ok := clockTime(s.Time); !ok || s.Zone == "" || s.Zone == "Local" {
-			return errors.New("定时任务须填写有效的时间和 IANA 时区")
+		if _, ok := clockTime(s.Time); !ok {
+			return fmt.Errorf("每日定时任务第 %d 项，执行时间请用 24 小时制，例如 07:00", i+1)
 		}
-		if _, err := time.LoadLocation(s.Zone); err != nil {
-			return errors.New("定时任务须使用有效的 IANA 时区")
+		if _, err := time.LoadLocation(s.Zone); err != nil || s.Zone == "" || s.Zone == "Local" {
+			return fmt.Errorf("每日定时任务第 %d 项，请填写有效的 IANA 时区，例如 Asia/Shanghai", i+1)
 		}
 	}
 	return nil
@@ -300,6 +334,9 @@ func (p *assistant) SaveConfiguration(ctx context.Context, revision, values stri
 	if sdk.DecodeConfiguration([]byte(values), &form) != nil {
 		return errors.New("配置 JSON 无效")
 	}
+	if form.Schedules == nil && len(old.Schedules) != 0 {
+		return errors.New("缺少每日定时任务列表，请重新读取配置。如需删除全部任务，请提交空列表")
+	}
 	c := config{serviceSettings: form.serviceSettings, Version: 1, Revision: newID(), Schedules: []schedule{}}
 	c.ModelKey, err = applyKey(c.ModelKey, old.ModelKey, form.ClearModelKey)
 	if err == nil {
@@ -323,7 +360,7 @@ func (p *assistant) SaveConfiguration(ctx context.Context, revision, values stri
 		c.Groups[i].Tools = normalizeTokens(c.Groups[i].Tools)
 	}
 	now := p.now().UTC()
-	for _, row := range form.Schedules {
+	for i, row := range form.Schedules {
 		row.Zone = firstNonempty(row.Zone, "Asia/Shanghai")
 		row.Prompt = strings.TrimSpace(row.Prompt)
 		previous, existed := old.schedule(row.ID)
@@ -336,7 +373,7 @@ func (p *assistant) SaveConfiguration(ctx context.Context, revision, values stri
 		if row.ID == "" {
 			saved.ID = newID()
 		} else if !existed {
-			return errors.New("定时任务 ID 无效，新增时请留空")
+			return fmt.Errorf("每日定时任务第 %d 项，任务 ID 无效，新增时请留空", i+1)
 		} else if previous.scheduleForm == row {
 			saved = previous
 		}

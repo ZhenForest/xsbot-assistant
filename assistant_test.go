@@ -506,6 +506,37 @@ func TestScheduledMessageUsesSharedQueueToolsAndMemory(t *testing.T) {
 	}
 }
 
+func TestScheduleRemovalRequiresExplicitList(t *testing.T) {
+	p := pluginForTest(t, &fakeHost{dir: t.TempDir()}, nil, nil)
+	saved := configureTest(t, p, func(f *configForm) {
+		f.Groups = []groupSettings{{ID: "103"}}
+		f.Schedules = []scheduleForm{{Time: "08:05", Group: "103", Prompt: "Hello"}}
+	})
+	ctx := context.Background()
+	c, err := p.Configuration(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(c.Values), &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "schedules")
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SaveConfiguration(ctx, c.Revision, string(body)); err == nil {
+		t.Fatal("accepted an incomplete form and discarded existing schedules")
+	}
+	if current, err := p.managementConfig(ctx, saved.Revision); err != nil || !slices.Equal(current.Schedules, saved.Schedules) {
+		t.Fatal("rejected save changed the active configuration")
+	}
+	if got := configureTest(t, p, func(f *configForm) { f.Schedules = []scheduleForm{} }); len(got.Schedules) != 0 {
+		t.Fatal("explicit deletion failed")
+	}
+}
+
 func TestLegacyWeatherConfigLoadsWithoutActiveSchedules(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir()}
 	legacy := defaultConfig()

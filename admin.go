@@ -38,43 +38,46 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 	if err != nil {
 		return sdk.Configuration{}, err
 	}
-	group := field("group", "QQ群号", "text", "使用精确的十进制群号。")
-	groups := listField("groups", "群聊配置", "入站触发由 Core Rule 管理。",
-		field("id", "QQ群号", "text", ""), field("note", "备注", "text", ""),
-		field("persona", "群人格", "textarea", ""), field("knowledge", "群背景", "textarea", ""),
-		field("allow_attachments", "允许解析文件附件", "checkbox", "默认关闭。允许读取明确交给机器人的 QQ 文件附件并上传至 Files 服务，部分格式按页收取解析费用。"),
-		field("tools", "允许的工具", "text", "逗号分隔。get_weather 查逐日天气，web_search 找网页，web_fetch 读网页正文。"))
-	schedules := listField("schedules", "每日定时任务", "到点将指定消息交给该群使用的聊天流程。",
-		field("id", "任务 ID", "text", "新建时留空，保存后由插件分配。"),
-		field("enabled", "启用", "checkbox", ""), field("local_time", "执行时间", "text", "例如 07:00。"),
-		field("time_zone", "时区", "text", "默认 Asia/Shanghai。"),
-		group, field("prompt", "定时消息", "textarea", "输入希望助手在该群收到的消息。"))
+	groups := listField("groups", "群聊配置", "最多 100 个群。入站消息由 Core Rule 放行。移除群会停用该群的定时任务，保留群记忆。",
+		field("id", "QQ群号", "text", "填写完整群号，每个群只需配置一次。"),
+		field("note", "备注", "text", "仅供管理时识别，不发送给模型。"),
+		field("persona", "群人格", "textarea", "指定助手的身份、称呼和回复风格。"),
+		field("knowledge", "群背景", "textarea", "补充群内常用信息，聊天和定时任务共用。"),
+		field("tools", "允许的工具", "text", "留空禁用工具。用逗号分隔 get_weather（天气）、web_search（搜索）、web_fetch（读网页）。"),
+		field("allow_attachments", "允许解析文件附件", "checkbox", "将明确交给机器人的 QQ 文件上传至 Files 服务，部分格式按页计费。"))
+	schedules := listField("schedules", "每日定时任务", "最多 32 项。新任务默认停用，启用后每天按指定时区执行，沿用目标群的人格与工具权限。",
+		field("group", "QQ群号", "text", "启用前需在群聊配置中添加此群。"),
+		field("local_time", "执行时间", "text", "24 小时制，例如 07:00。"),
+		field("enabled", "启用", "checkbox", ""),
+		field("time_zone", "时区", "text", "留空使用 Asia/Shanghai。"),
+		field("prompt", "定时消息", "textarea", "填写助手要执行的指令，例如「查询广州今天的天气」。"),
+		field("id", "任务 ID", "text", "新建时留空，保存后自动分配。已有任务请保留原值。"))
 	return sdk.Configuration{
 		Revision: c.Revision, Values: string(val),
 		Fields: []sdk.ConfigurationField{
-			field("model_url", "模型基址", "text", "例如 https://api.deepseek.com。"),
+			field("model_url", "模型基址", "text", "使用 HTTPS，例如 https://api.deepseek.com。"),
 			field("model_key", "模型凭据", "password", keyHint(c.ModelKey)),
 			field("clear_model_key", "清除模型凭据", "checkbox", ""),
-			field("model", "模型", "text", ""),
+			field("model", "模型", "text", "填写模型 ID，例如 deepseek-flash。"),
 			field("model_protocol", "模型协议", "text", "deepseek 或 compatible。"),
-			field("thinking", "聊天开启思考", "checkbox", "用于 DeepSeek，也适用于带工具的聊天请求。"),
 			field("reasoning_effort", "思考强度", "text", "low、high 或 max。"),
-			field("vision", "按 Files 协议理解图片", "checkbox", "DeepSeek 使用 deepseek-flash。"),
-			field("files_url", "Files 基址", "text", "图片和文件附件共用。留空使用模型基址。"),
+			field("thinking", "聊天开启思考", "checkbox", "仅 DeepSeek 协议生效，包含工具调用。"),
+			field("files_url", "Files 基址", "text", "图片与附件共用。基址和凭据都留空时沿用模型服务，另填基址需提供独立凭据。"),
 			field("files_key", "Files 凭据", "password", keyHint(c.FilesKey)),
 			field("clear_files_key", "清除独立 Files 凭据", "checkbox", ""),
-			field("search_url", "Search / Fetch 基址", "text", "使用 DeepSeek 独立 Search 和 Fetch 协议。"),
+			field("search_url", "Search / Fetch 基址", "text", "与模型基址相同时，独立凭据留空可沿用模型凭据。"),
 			field("search_key", "搜索与网页读取凭据", "password", keyHint(c.SearchKey)),
 			field("clear_search_key", "清除独立搜索与网页读取凭据", "checkbox", ""),
 			field("weather_sources", "群聊天气来源顺序", "text", "用逗号分隔，默认 uapi,open-meteo。填 uapi 可仅使用 UAPI。"),
 			field("weather_uapi_key", "UAPI 凭据（可选）", "password", keyHint(c.WeatherKey)),
 			field("clear_weather_uapi_key", "清除 UAPI 凭据", "checkbox", ""),
+			field("vision", "按 Files 协议理解图片", "checkbox", "DeepSeek 使用 deepseek-flash。文件附件解析另按群开启。"),
 			field("max_tokens", "最大生成 Token", "number", "64—65536；模型回复的输出预算。"),
 			field("input_budget", "聊天输入预算（估算）", "number", fmt.Sprintf("4096—%d；每张原生图片计 4096 单位。文档正文和插图由服务端展开并计量。", maxInputBudget)),
 			field("max_rounds", "压缩前最多历史轮数", "number", fmt.Sprintf("2—%d；定时消息和普通群聊都按轮计数。", maxHistoryRounds)),
 			field("keep_rounds", "压缩保留的近期轮数", "number", "至少 1，且小于最大历史轮数。"),
 			field("summary_tokens", "摘要最大输出 Token", "number", fmt.Sprintf("64—%d；用于历史摘要，可以独立于聊天回复设置。", maxSummaryTokens)),
-			field("chat_seconds", "聊天总期限（秒）", "number", "共用于获取附件、上传解析和聊天生成。"),
+			field("chat_seconds", "聊天总期限（秒）", "number", "1—900 秒，包含获取附件、上传解析和聊天生成。"),
 			groups, schedules,
 		},
 		Actions: actions(),
@@ -88,12 +91,12 @@ func actions() []sdk.ConfigurationAction {
 	}
 	return []sdk.ConfigurationAction{
 		{ID: "test_connection", Label: "测试模型连接", Confirm: "使用已保存凭据调用模型，可能产生费用。"},
-		{ID: "get_run", Label: "查询运行详情", Fields: []sdk.ConfigurationField{field("id", "运行 ID", "text", ""), group}},
 		{ID: "list_runs", Label: "查询最近运行", Fields: []sdk.ConfigurationField{group}},
-		{ID: "clear_memory", Label: "清空群记忆", Confirm: "清空群记忆并取消使用旧记忆的任务？", Fields: []sdk.ConfigurationField{group}},
+		{ID: "get_run", Label: "查询运行详情", Fields: []sdk.ConfigurationField{field("id", "运行 ID", "text", "从最近运行中复制。"), field("group", "QQ群号", "text", "留空时查询全部已配置群。")}},
 		{ID: "preview_import", Label: "预览旧记忆导入", Fields: history},
 		{ID: "commit_import", Label: "提交旧记忆导入", Confirm: "确认将旧记忆导入所选群的空记忆？",
 			Fields: append(slices.Clone(history), field("preview_token", "预览确认码", "text", ""))},
+		{ID: "clear_memory", Label: "清空群记忆", Confirm: "清空群记忆并取消使用旧记忆的任务？", Fields: []sdk.ConfigurationField{group}},
 	}
 }
 
