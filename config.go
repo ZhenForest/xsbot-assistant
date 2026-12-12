@@ -20,10 +20,21 @@ const (
 	maxInputBudget       = 524288
 	maxHistoryRounds     = 1000
 	maxSummaryTokens     = 32768
-	defaultMaxRounds     = 40
-	defaultKeepRounds    = 4
-	defaultSummaryTokens = 4096
+	maxToolMemoryMinutes = 1440
+	maxToolMemoryRounds  = 100
 )
+
+type toolMemorySettings struct {
+	Search  bool `json:"web_search"`
+	Fetch   bool `json:"web_fetch"`
+	Weather bool `json:"get_weather"`
+	Minutes int  `json:"minutes"`
+	Rounds  int  `json:"rounds"`
+}
+
+func defaultToolMemory() toolMemorySettings {
+	return toolMemorySettings{Search: true, Fetch: true, Minutes: 60, Rounds: 10}
+}
 
 type groupSettings struct {
 	ID               string `json:"id"`
@@ -50,26 +61,27 @@ type schedule struct {
 }
 
 type serviceSettings struct {
-	ModelURL       string          `json:"model_url"`
-	ModelKey       string          `json:"model_key"`
-	Model          string          `json:"model"`
-	Protocol       string          `json:"model_protocol"`
-	Thinking       bool            `json:"thinking"`
-	Effort         string          `json:"reasoning_effort"`
-	FilesURL       string          `json:"files_url"`
-	FilesKey       string          `json:"files_key"`
-	Vision         bool            `json:"vision"`
-	SearchURL      string          `json:"search_url"`
-	SearchKey      string          `json:"search_key"`
-	WeatherSources string          `json:"weather_sources,omitempty"`
-	WeatherKey     string          `json:"weather_uapi_key,omitempty"`
-	InputBudget    int             `json:"input_budget"`
-	MaxTokens      int             `json:"max_tokens"`
-	MaxRounds      int             `json:"max_rounds"`
-	KeepRounds     int             `json:"keep_rounds"`
-	SummaryTokens  int             `json:"summary_tokens"`
-	ChatSeconds    int             `json:"chat_seconds"`
-	Groups         []groupSettings `json:"groups"`
+	ModelURL       string             `json:"model_url"`
+	ModelKey       string             `json:"model_key"`
+	Model          string             `json:"model"`
+	Protocol       string             `json:"model_protocol"`
+	Thinking       bool               `json:"thinking"`
+	Effort         string             `json:"reasoning_effort"`
+	FilesURL       string             `json:"files_url"`
+	FilesKey       string             `json:"files_key"`
+	Vision         bool               `json:"vision"`
+	SearchURL      string             `json:"search_url"`
+	SearchKey      string             `json:"search_key"`
+	WeatherSources string             `json:"weather_sources,omitempty"`
+	WeatherKey     string             `json:"weather_uapi_key,omitempty"`
+	InputBudget    int                `json:"input_budget"`
+	MaxTokens      int                `json:"max_tokens"`
+	MaxRounds      int                `json:"max_rounds"`
+	KeepRounds     int                `json:"keep_rounds"`
+	SummaryTokens  int                `json:"summary_tokens"`
+	ChatSeconds    int                `json:"chat_seconds"`
+	ToolMemory     toolMemorySettings `json:"tool_memory"`
+	Groups         []groupSettings    `json:"groups"`
 }
 
 type config struct {
@@ -175,8 +187,8 @@ func defaultConfig() config {
 		serviceSettings: serviceSettings{
 			ModelURL: deepSeekURL, SearchURL: deepSeekURL, Model: "deepseek-flash", Protocol: "deepseek",
 			WeatherSources: defaultWeatherSources,
-			Thinking:       true, Effort: "low", Vision: true, InputBudget: 49152, MaxTokens: 8192,
-			MaxRounds: defaultMaxRounds, KeepRounds: defaultKeepRounds, SummaryTokens: defaultSummaryTokens,
+			Thinking:       true, Effort: "low", Vision: true, InputBudget: 393216, MaxTokens: 8192,
+			MaxRounds: 1000, KeepRounds: 100, SummaryTokens: 32768, ToolMemory: defaultToolMemory(),
 			ChatSeconds: 180, Groups: []groupSettings{},
 		},
 	}
@@ -189,7 +201,8 @@ func decodeStoredConfig(data []byte) (config, error) {
 		LegacyTargets json.RawMessage `json:"targets"`
 		LegacyTimeout json.RawMessage `json:"plan_seconds"`
 	}{config: config{
-		serviceSettings: serviceSettings{MaxRounds: defaultMaxRounds, KeepRounds: defaultKeepRounds},
+		// Preserve the historical compression thresholds for pre-budget files.
+		serviceSettings: serviceSettings{MaxRounds: 40, KeepRounds: 4, ToolMemory: defaultToolMemory()},
 		Schedules:       []schedule{},
 	}}
 	if err := sdk.DecodeConfiguration(data, &stored); err != nil {
@@ -199,7 +212,7 @@ func decodeStoredConfig(data []byte) (config, error) {
 	c := stored.config
 	if c.SummaryTokens == 0 {
 		// Configurations written before this setting used the smaller reply budget.
-		c.SummaryTokens = min(c.MaxTokens, defaultSummaryTokens)
+		c.SummaryTokens = min(c.MaxTokens, 4096)
 	}
 	return c, nil
 }
@@ -342,6 +355,12 @@ func (p *assistant) validateConfig(c *config) error {
 	if c.ChatSeconds < 1 || c.ChatSeconds > 900 {
 		return errors.New("聊天总期限须为 1—900 秒")
 	}
+	if c.ToolMemory.Minutes < 0 || c.ToolMemory.Minutes > maxToolMemoryMinutes {
+		return fmt.Errorf("工具结果保留时间须为 0—%d 分钟", maxToolMemoryMinutes)
+	}
+	if c.ToolMemory.Rounds < 0 || c.ToolMemory.Rounds > maxToolMemoryRounds {
+		return fmt.Errorf("工具结果保留轮数须为 0—%d", maxToolMemoryRounds)
+	}
 	if c.MaxRounds < 2 || c.MaxRounds > maxHistoryRounds || c.KeepRounds < 1 || c.KeepRounds >= c.MaxRounds {
 		return fmt.Errorf("历史轮数上限须为 2—%d，保留轮数须至少为 1 且小于上限", maxHistoryRounds)
 	}
@@ -412,7 +431,7 @@ func (p *assistant) SaveConfiguration(ctx context.Context, revision, values stri
 		return err
 	}
 	form := configForm{serviceSettings: serviceSettings{
-		MaxRounds: old.MaxRounds, KeepRounds: old.KeepRounds, SummaryTokens: old.SummaryTokens,
+		MaxRounds: old.MaxRounds, KeepRounds: old.KeepRounds, SummaryTokens: old.SummaryTokens, ToolMemory: old.ToolMemory,
 	}}
 	if err := form.UnmarshalJSON([]byte(values)); err != nil {
 		return err

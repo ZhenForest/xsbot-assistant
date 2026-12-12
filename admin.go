@@ -81,6 +81,17 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 			field("keep_rounds", "压缩保留的近期轮数", "number", "至少 1，且小于最大历史轮数。"),
 			field("summary_tokens", "摘要最大输出 Token", "number", fmt.Sprintf("64—%d；用于历史摘要，可以独立于聊天回复设置。", maxSummaryTokens)),
 			field("chat_seconds", "聊天总期限（秒）", "number", "1—900 秒，包含获取附件、上传解析和聊天生成。"),
+			{
+				Key: "tool_memory", Label: "工具记忆", Kind: "panel",
+				Hint: "勾选要限制跨轮保留的工具。所有群共用设置，每群单独计数。超过时间或轮数就清理所选工具的直接返回结果，保留问答和思考。全不勾选可关闭清理，不影响群工具授权。",
+				Fields: []sdk.ConfigurationField{
+					field(webSearchToolName, "独立网页搜索", "checkbox", "包括搜索候选和摘要。"),
+					field(webFetchToolName, "独立网页读取", "checkbox", "包括网页正文。"),
+					field(weatherToolName, "逐日天气", "checkbox", "包括预报和地点候选。"),
+					field("minutes", "保留时间（分钟）", "number", fmt.Sprintf("0—%d，从该轮发送确认时起算。任一数值为 0 时，结果仅供当轮使用。", maxToolMemoryMinutes)),
+					field("rounds", "保留工具问答轮数", "number", fmt.Sprintf("0—%d，所选工具共享轮数。同一轮多次调用只算一轮，普通聊天不计。", maxToolMemoryRounds)),
+				},
+			},
 			groups, schedules,
 		},
 		Actions: actions(),

@@ -14,6 +14,7 @@ import (
 func TestHistoryConfigurationUpgradeAndLimits(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir()}
 	previous := defaultConfig()
+	previous.InputBudget = 49152
 	previous.MaxTokens = 1024
 	data, err := encode(previous, configLimit)
 	if err != nil {
@@ -23,7 +24,7 @@ func TestHistoryConfigurationUpgradeAndLimits(t *testing.T) {
 	if err := json.Unmarshal(data, &legacy); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"max_rounds", "keep_rounds", "summary_tokens"} {
+	for _, key := range []string{"max_rounds", "keep_rounds", "summary_tokens", "tool_memory"} {
 		delete(legacy, key)
 	}
 	data, err = encode(legacy, configLimit)
@@ -38,6 +39,9 @@ func TestHistoryConfigurationUpgradeAndLimits(t *testing.T) {
 	prior, err := p.managementConfig(ctx, previous.Revision)
 	if err != nil || prior.MaxRounds != 40 || prior.KeepRounds != 4 || prior.SummaryTokens != 1024 || prior.InputBudget != 49152 {
 		t.Fatalf("legacy settings = %#v, %v", prior, err)
+	}
+	if prior.ToolMemory != defaultToolMemory() {
+		t.Fatalf("legacy tool memory = %+v", prior.ToolMemory)
 	}
 	saved := configureTest(t, p, func(f *configForm) {
 		f.InputBudget = maxInputBudget

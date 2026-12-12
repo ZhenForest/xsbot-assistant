@@ -190,6 +190,7 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 		p.chatFailure(ctx, t, phase, err)
 		return
 	}
+	t.config.ToolMemory.expire(m.Entries, p.now())
 	m, err = p.compress(ctx, t, g, m, current)
 	if err != nil {
 		p.chatFailure(ctx, t, "summary", err)
@@ -215,7 +216,7 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 		return p.appendMemory(t.target, m, memoryEntry{
 			ID: t.run.ID, Kind: "chat", User: current, Assistant: reply.text, Sources: reply.sources,
 			Confirmed: confirmed, Reasoning: reply.reasoning, Web: reply.web,
-		})
+		}, t.config.ToolMemory)
 	})
 }
 

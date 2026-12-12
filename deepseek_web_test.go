@@ -335,7 +335,7 @@ func TestNativeHistoryBudget(t *testing.T) {
 	}
 	target := groupMessage(1, "").Ref.Target
 	m.Entries = []memoryEntry{entry(memoryLimit / 2)}
-	if err := p.appendMemory(target, m, entry(memoryLimit/2)); err != nil {
+	if err := p.appendMemory(target, m, entry(memoryLimit/2), cfg.ToolMemory); err != nil {
 		t.Fatal(err)
 	}
 	saved, _, err := p.readMemory(target)

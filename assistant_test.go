@@ -390,6 +390,10 @@ func TestScheduledMessageUsesSharedQueueToolsAndMemory(t *testing.T) {
 	var nanos atomic.Int64
 	nanos.Store(slot.Add(-time.Minute).UnixNano())
 	clock := func() time.Time { return time.Unix(0, nanos.Load()).UTC() }
+	// Keep send confirmations on the same clock as history expiration.
+	h.send = func(target sdk.Target) (sdk.SendResult, error) {
+		return sdk.SendResult{Ref: sdk.MessageRef{Target: target, ID: int64(len(h.messages()))}, ConfirmedAt: clock()}, nil
+	}
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	var models atomic.Int32
@@ -432,7 +436,7 @@ func TestScheduledMessageUsesSharedQueueToolsAndMemory(t *testing.T) {
 			}
 			return modelText(answer), nil
 		case 4:
-			for _, value := range []string{"scheduled_task/" + taskID.Load().(string), stamp, prompt, answer} {
+			for _, value := range []string{"scheduled_task/" + taskID.Load().(string), stamp, prompt, answer, "tool result"} {
 				if !strings.Contains(string(body), value) {
 					t.Errorf("follow-up missing %q: %s", value, body)
 				}

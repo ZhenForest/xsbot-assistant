@@ -217,7 +217,57 @@ func (p *assistant) writeMemoryBytes(target sdk.Target, b, old []byte) error {
 	return writeFile(path, b)
 }
 
-func (p *assistant) appendMemory(target sdk.Target, m memoryFile, entry memoryEntry) error {
+const expiredToolResult = `{"status":"expired","message":"历史工具结果已清理"}`
+
+func (s toolMemorySettings) selected(name string) bool {
+	switch name {
+	case webSearchToolName:
+		return s.Search
+	case webFetchToolName:
+		return s.Fetch
+	case weatherToolName:
+		return s.Weather
+	}
+	return false
+}
+
+// Only mutate the task's private history. Calls, including previously expired
+// ones, determine rank. The native server trace is never rewritten.
+func (s toolMemorySettings) expire(entries []memoryEntry, now time.Time) {
+	if !s.Search && !s.Fetch && !s.Weather {
+		return
+	}
+	cutoff := now.Add(-time.Duration(s.Minutes) * time.Minute)
+	rounds := 0
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := &entries[i]
+		trace := e.Reasoning
+		if e.Web != nil {
+			trace = &e.Web.rememberedReasoning
+		}
+		if trace == nil {
+			continue
+		}
+		counted := false
+		for _, step := range trace.Steps {
+			for j, call := range step.Calls {
+				if !s.selected(call.Function.Name) {
+					continue
+				}
+				if !counted {
+					rounds++
+					counted = true
+				}
+				if rounds > s.Rounds || s.Minutes == 0 || e.Confirmed.IsZero() ||
+					e.Confirmed.Before(cutoff) || e.Confirmed.After(now) {
+					step.Results[j] = expiredToolResult
+				}
+			}
+		}
+	}
+}
+
+func (p *assistant) appendMemory(target sdk.Target, m memoryFile, entry memoryEntry, policy toolMemorySettings) error {
 	current, old, err := p.readMemory(target)
 	if err != nil {
 		return err
@@ -230,6 +280,7 @@ func (p *assistant) appendMemory(target sdk.Target, m memoryFile, entry memoryEn
 	}
 	m.Revision = newID()
 	m.Entries = append(slices.Clone(m.Entries), entry)
+	policy.expire(m.Entries, p.now())
 	b, err := marshalMemory(m)
 	if err != nil {
 		return err
