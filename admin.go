@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
@@ -38,12 +37,16 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 	if err != nil {
 		return sdk.Configuration{}, err
 	}
-	groups := listField("groups", "群聊配置", "最多 100 个群。入站消息由 Core Rule 放行。移除群会停用该群的定时任务，保留群记忆。",
+	groups := listField("groups", "群聊配置", "展开群聊，勾选允许使用的工具。新群默认不授权，定时任务沿用本群权限。最多 100 个群，移除群会停用该群的定时任务，保留群记忆。",
 		field("id", "QQ群号", "text", "填写完整群号，每个群只需配置一次。"),
 		field("note", "备注", "text", "仅供管理时识别，不发送给模型。"),
 		field("persona", "群人格", "textarea", "指定助手的身份、称呼和回复风格。"),
 		field("knowledge", "群背景", "textarea", "补充群内常用信息，聊天和定时任务共用。"),
-		field("tools", "允许的工具", "text", "留空禁用工具。用逗号分隔 get_weather（天气）、web_search（搜索）、web_fetch（读网页）。"),
+		field(nativeSearch, "DeepSeek 原生搜索", "checkbox", "支持以图搜图，开启思考后可多步搜索。两项原生工具都需要 deepseek-flash。"),
+		field(nativeRead, "DeepSeek 阅读链接", "checkbox", "读取消息里的链接。开启思考且勾选原生搜索时，不单独读链接。"),
+		field(webSearchToolName, "独立网页搜索", "checkbox", "通过 Search 接口查找网页，支持限定网站和日期。"),
+		field(webFetchToolName, "独立网页读取", "checkbox", "通过 Fetch 接口读取指定链接或独立搜索结果的正文。"),
+		field(weatherToolName, "逐日天气", "checkbox", "查询中国大陆城市或区县未来七天内的天气。"),
 		field("allow_attachments", "允许解析文件附件", "checkbox", "将明确交给机器人的 QQ 文件上传至 Files 服务，部分格式按页计费。"))
 	schedules := listField("schedules", "每日定时任务", "最多 32 项。新任务默认停用，启用后每天按指定时区执行，沿用目标群的人格与工具权限。",
 		field("group", "QQ群号", "text", "启用前需在群聊配置中添加此群。"),
@@ -65,14 +68,14 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 			field("files_url", "Files 基址", "text", "图片与附件共用。基址和凭据都留空时沿用模型服务，另填基址需提供独立凭据。"),
 			field("files_key", "Files 凭据", "password", keyHint(c.FilesKey)),
 			field("clear_files_key", "清除独立 Files 凭据", "checkbox", ""),
-			field("search_url", "Search / Fetch 基址", "text", "与模型基址相同时，独立凭据留空可沿用模型凭据。"),
+			field("search_url", "Search / Fetch 基址", "text", "仅供 web_search、web_fetch 使用。与模型基址相同时，独立凭据留空可沿用模型凭据。"),
 			field("search_key", "搜索与网页读取凭据", "password", keyHint(c.SearchKey)),
 			field("clear_search_key", "清除独立搜索与网页读取凭据", "checkbox", ""),
 			field("weather_sources", "群聊天气来源顺序", "text", "用逗号分隔，默认 uapi,open-meteo。填 uapi 可仅使用 UAPI。"),
 			field("weather_uapi_key", "UAPI 凭据（可选）", "password", keyHint(c.WeatherKey)),
 			field("clear_weather_uapi_key", "清除 UAPI 凭据", "checkbox", ""),
 			field("vision", "按 Files 协议理解图片", "checkbox", "DeepSeek 使用 deepseek-flash。文件附件解析另按群开启。"),
-			field("max_tokens", "最大生成 Token", "number", "64—65536；模型回复的输出预算。"),
+			field("max_tokens", "最大生成 Token", "number", "64—65536。使用原生联网工具时适用于每一步推理，整轮累计用量可能更高。"),
 			field("input_budget", "聊天输入预算（估算）", "number", fmt.Sprintf("4096—%d；每张原生图片计 4096 单位。文档正文和插图由服务端展开并计量。", maxInputBudget)),
 			field("max_rounds", "压缩前最多历史轮数", "number", fmt.Sprintf("2—%d；定时消息和普通群聊都按轮计数。", maxHistoryRounds)),
 			field("keep_rounds", "压缩保留的近期轮数", "number", "至少 1，且小于最大历史轮数。"),

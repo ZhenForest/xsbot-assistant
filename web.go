@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
@@ -372,37 +371,39 @@ func boundedWebPage(page webPage) ([]byte, error) {
 
 var webReferencePattern = regexp.MustCompile(`<ref>([^<>\r\n]*)</ref>`)
 
-func renderWebReferences(text string, sources []webSource) (string, []string) {
+// Keep URLs for follow-up questions. Never insert citations into the QQ text
+// or strip ordinary prose, links or bracketed numbers such as array indices.
+func webReply(text string, sources []webSource, readLinks []string, citations []webCitation) (string, []string) {
 	var links []string
-	var footer []string
-	numbers := map[string]int{}
-	text = webReferencePattern.ReplaceAllStringFunc(text, func(marker string) string {
-		id := marker[len("<ref>") : len(marker)-len("</ref>")]
-		if number := numbers[id]; number != 0 {
-			return fmt.Sprintf("[%d]", number)
+	length := utf8.RuneCountInString(text)
+	sort.SliceStable(citations, func(i, j int) bool { return citations[i].End < citations[j].End })
+	for _, c := range citations {
+		if c.End <= length {
+			links = appendReplySource(links, c.URL)
 		}
-		i := slices.IndexFunc(sources, func(source webSource) bool { return source.ID == id })
-		if i < 0 {
-			return ""
-		}
-		source := sources[i]
-		withLink := appendReplySource(links, source.URL)
-		if len(withLink) == len(links) {
-			return ""
-		}
-		links = withLink
-		number := len(links)
-		numbers[id] = number
-		if source.Title == "" {
-			footer = append(footer, fmt.Sprintf("[%d] %s", number, source.URL))
-		} else {
-			footer = append(footer, fmt.Sprintf("[%d] %s\n%s", number, source.Title, source.URL))
-		}
-		return fmt.Sprintf("[%d]", number)
-	})
-	text = strings.TrimSpace(text)
-	if len(footer) != 0 {
-		text += "\n\n来源\n" + strings.Join(footer, "\n")
 	}
-	return text, links
+	// Earlier conversations may still lead the model to emit legacy markers.
+	if len(sources) > 0 {
+		text = webReferencePattern.ReplaceAllStringFunc(text, func(marker string) string {
+			id := marker[len("<ref>") : len(marker)-len("</ref>")]
+			for _, source := range sources {
+				if source.ID == id {
+					links = appendReplySource(links, source.URL)
+					break
+				}
+			}
+			return ""
+		})
+	}
+	for _, link := range readLinks {
+		links = appendReplySource(links, link)
+	}
+	// A search-only reply may have no explicit citations. Retain candidates
+	// separately from the visible answer without claiming they were verified.
+	if len(links) == 0 {
+		for _, source := range sources {
+			links = appendReplySource(links, source.URL)
+		}
+	}
+	return strings.TrimSpace(text), links
 }

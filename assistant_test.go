@@ -19,7 +19,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 

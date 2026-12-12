@@ -14,12 +14,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.2.7",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.3.1",
 	Description: "群聊、工具调用与定时群消息",
 }
 

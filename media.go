@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 

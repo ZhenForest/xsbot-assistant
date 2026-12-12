@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
@@ -151,8 +150,8 @@ func TestFileAttachmentSwitchesAndHistory(t *testing.T) {
 			}
 			if chats.Add(1) == 1 {
 				if !bytes.Contains(body, []byte(`"type":"file","file_id":"file-api-contract"`)) ||
-					!bytes.Contains(body, []byte("请概述这份附件")) {
-					t.Errorf("missing file or default question: %s", body)
+					!bytes.Contains(body, []byte("[发言者提供了文件附件，未附带文字问题]")) || bytes.Contains(body, []byte("请概述这份附件")) {
+					t.Errorf("expected file and neutral attachment label: %s", body)
 				}
 				return jsonResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"合同摘要","reasoning_content":"本轮文档内容"}}]}`), nil
 			}

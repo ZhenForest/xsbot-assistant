@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 

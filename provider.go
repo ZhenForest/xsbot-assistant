@@ -21,11 +21,12 @@ type modelPart struct {
 }
 
 type modelMessage struct {
-	Role      string     `json:"role"`
-	Content   any        `json:"content"`
-	Reasoning *string    `json:"reasoning_content,omitempty"`
-	Calls     []toolCall `json:"tool_calls,omitempty"`
-	CallID    string     `json:"tool_call_id,omitempty"`
+	Role        string          `json:"role"`
+	Content     any             `json:"content"`
+	Reasoning   *string         `json:"reasoning_content,omitempty"`
+	Calls       []toolCall      `json:"tool_calls,omitempty"`
+	ServerCalls json.RawMessage `json:"server_tool_calls,omitempty"`
+	CallID      string          `json:"tool_call_id,omitempty"`
 }
 
 type toolCall struct {
@@ -38,8 +39,8 @@ type toolCall struct {
 }
 
 type modelTool struct {
-	Type     string       `json:"type"`
-	Function toolFunction `json:"function"`
+	Type     string        `json:"type"`
+	Function *toolFunction `json:"function,omitempty"`
 }
 
 type toolFunction struct {
@@ -49,16 +50,22 @@ type toolFunction struct {
 }
 
 type modelReply struct {
-	Text      *string
-	Reasoning *string
-	Calls     []toolCall
-	Finish    string
+	Text        *string
+	Reasoning   *string
+	Calls       []toolCall
+	Finish      string
+	ServerCalls json.RawMessage
+	Citations   []webCitation
 }
 
 func (c serviceSettings) reasoningProvider() string {
 	if c.Protocol != "deepseek" || !c.Thinking {
 		return ""
 	}
+	return c.historyProvider()
+}
+
+func (c serviceSettings) historyProvider() string {
 	return stableID("reasoning:" + c.ModelURL + "\x00" + c.Model)
 }
 
@@ -126,7 +133,26 @@ func (p *assistant) complete(ctx context.Context, t *task, msgs []modelMessage, 
 	if err := p.checkTask(ctx, t); err != nil {
 		return reply, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	native := hasNativeWeb(tools)
+	var allowed []string
+	timeout, responseLimit := 90*time.Second, 2<<20
+	if native {
+		// One HTTP request can contain many server-side search steps.
+		if deadline, ok := ctx.Deadline(); ok {
+			left := time.Until(deadline)
+			timeout = left - min(left/4, 10*time.Second)
+		}
+		responseLimit = 8 << 20
+		for _, tool := range tools {
+			if nativeWebTool(tool.Type) {
+				if !p.toolAllowed(t, tool.Type) {
+					return reply, context.Canceled
+				}
+				allowed = append(allowed, tool.Type)
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	c := t.config
 	req := map[string]any{"model": c.Model, "messages": msgs, "max_tokens": maxTokens, "stream": false}
@@ -151,34 +177,66 @@ func (p *assistant) complete(ctx context.Context, t *task, msgs []modelMessage, 
 		req["tools"] = tools
 	}
 	var res struct {
+		Error   json.RawMessage `json:"error"`
 		Choices []struct {
 			Finish  string `json:"finish_reason"`
 			Message struct {
-				Role      string     `json:"role"`
-				Content   *string    `json:"content"`
-				Reasoning *string    `json:"reasoning_content"`
-				Calls     []toolCall `json:"tool_calls"`
+				Role        string          `json:"role"`
+				Content     *string         `json:"content"`
+				Reasoning   *string         `json:"reasoning_content"`
+				Calls       []toolCall      `json:"tool_calls"`
+				ServerCalls json.RawMessage `json:"server_tool_calls"`
+				Annotations json.RawMessage `json:"annotations"`
 			} `json:"message"`
 		} `json:"choices"`
 		Usage struct {
-			Input  int64 `json:"prompt_tokens"`
-			Output int64 `json:"completion_tokens"`
+			Input  int64       `json:"prompt_tokens"`
+			Output int64       `json:"completion_tokens"`
+			Server serverUsage `json:"server_tool_use"`
 		} `json:"usage"`
 	}
 	t.run.Usage.Model++
-	if err := p.postJSON(ctx, c.ModelURL+"/chat/completions", c.ModelKey, req, &res, 2<<20); err != nil {
+	if err := p.postJSON(ctx, c.ModelURL+"/chat/completions", c.ModelKey, req, &res, responseLimit); err != nil {
 		return reply, err
 	}
-	if len(res.Choices) != 1 || res.Choices[0].Message.Role != "assistant" ||
-		res.Usage.Input < 0 || res.Usage.Output < 0 || res.Usage.Input > 1<<32 || res.Usage.Output > 1<<32 {
+	if res.Usage.Input < 0 || res.Usage.Output < 0 || res.Usage.Input > 1<<32 || res.Usage.Output > 1<<32 {
 		return reply, errors.New("response_invalid")
 	}
 	t.run.Usage.Input += res.Usage.Input
 	t.run.Usage.Output += res.Usage.Output
+	if native {
+		if err := t.run.Usage.addServerUsage(res.Usage.Server); err != nil {
+			return reply, err
+		}
+	}
+	if len(res.Error) != 0 && string(res.Error) != "null" {
+		return reply, errors.New("generation_failed")
+	}
+	if len(res.Choices) != 1 || res.Choices[0].Message.Role != "assistant" {
+		return reply, errors.New("response_invalid")
+	}
 	choice := res.Choices[0]
-	return modelReply{
+	reply = modelReply{
 		Text: choice.Message.Content, Reasoning: choice.Message.Reasoning, Calls: choice.Message.Calls, Finish: choice.Finish,
-	}, nil
+	}
+	if native {
+		raw := choice.Message.ServerCalls
+		emptyArray := len(raw) >= 2 && raw[0] == '[' && len(bytes.TrimSpace(raw[1:len(raw)-1])) == 0
+		if len(raw) != 0 && string(raw) != "null" && !emptyArray {
+			if !inspectServerCalls(raw, allowed, &t.run.Usage) {
+				return modelReply{}, errors.New("invalid_server_tool_calls")
+			}
+			reply.ServerCalls = raw
+		}
+		reply.Citations = webCitations(choice.Message.Annotations)
+	}
+	switch reply.Finish {
+	case "length":
+		return modelReply{}, errors.New("output_or_context_limit")
+	case "content_filter":
+		return modelReply{}, errors.New("content_filter")
+	}
+	return reply, nil
 }
 
 func finalText(reply modelReply, limit int) (string, bool) {

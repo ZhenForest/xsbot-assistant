@@ -8,9 +8,88 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
-func TestWebSearchFetchAndCitedSources(t *testing.T) {
+func TestWebLinkOnRequest(t *testing.T) {
+	const link = "https://example.org/info"
+	const answer = "看第 [1] 项，原文在 " + link
+	for _, tools := range []string{webSearchToolName, nativeSearch} {
+		t.Run(tools, func(t *testing.T) {
+			h := &fakeHost{dir: t.TempDir()}
+			var calls atomic.Int32
+			p := pluginForTest(t, h, nil, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/v1/tools/search" {
+					return jsonResponse(`{"results":[{"url":"https://example.org/info","title":"info"}]}`), nil
+				}
+				var req struct {
+					Messages []modelMessage `json:"messages"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					return nil, err
+				}
+				system := fmt.Sprint(req.Messages[0].Content)
+				if strings.Contains(system, "<ref>") || !strings.Contains(system, "明确索要链接") || !strings.Contains(system, "不加引用角标") {
+					t.Errorf("wrong web prompt: %s", system)
+				}
+				if tools == webSearchToolName && calls.Add(1) == 1 {
+					return webToolFixture("s", tools, `{"query":"info"}`), nil
+				}
+				return jsonResponse(fmt.Sprintf(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q,"annotations":[{"type":"url_citation","url_citation":{"start_index":0,"end_index":3,"url":%q}}]}}]}`, answer, link)), nil
+			})
+			configureTest(t, p, func(f *configForm) {
+				f.ModelKey = "simulated"
+				f.Thinking = false
+				f.Groups = []groupSettings{{ID: "103", Tools: tools}}
+			})
+			msg := groupMessage(22, "把原文链接发给我")
+			deliverTest(t, p, msg)
+			run := terminalRun(t, p, "103", stableID("chat:group-103:22"))
+			if run.Memory != "memory_committed" || h.messages()[0][1].Text != answer {
+				t.Fatalf("reply changed: %+v %+v", run, h.messages())
+			}
+			mem, _, err := p.readMemory(msg.Ref.Target)
+			if err != nil || len(mem.Entries) != 1 || mem.Entries[0].Sources != link {
+				t.Fatalf("internal URL: %+v %v", mem, err)
+			}
+		})
+	}
+}
+
+func TestGroupPromptAndQuotedInput(t *testing.T) {
+	p := newAssistant()
+	c := defaultConfig()
+	task := &task{config: &c}
+	g := groupSettings{Persona: "用短句", Knowledge: "高中同学", Tools: "get_weather"}
+	msg := groupMessage(3, "")
+	msg.Segments = []sdk.Segment{{Kind: sdk.Reply, QuoteStatus: sdk.QuoteReady, Quoted: &sdk.Message{Sender: sdk.Sender{ID: 99}, Segments: []sdk.Segment{{Kind: sdk.Text, Text: "上次的问题"}}}}}
+	parts, err := chatInput(msg, time.Now(), nameOf(msg.Sender))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current []memoryPart
+	for _, part := range parts {
+		current = append(current, memoryPart{Type: "text", Text: part.text})
+	}
+	messages := p.messagesFor(task, g, emptyMemory(), current)
+	system := fmt.Sprint(messages[0].Content)
+	if !strings.Contains(system, "【群背景设定】\n高中同学\n\n【群人格】\n用短句") || strings.Contains(system, "【网页回复】") {
+		t.Fatalf("unexpected system prompt: %s", system)
+	}
+	user := fmt.Sprint(messages[1].Content)
+	if !strings.Contains(user, "[发言者引用了上述消息，未附带文字问题]") || strings.Contains(user, "请回应") || !strings.Contains(user, "上次的问题") {
+		t.Fatalf("unexpected user content: %s", user)
+	}
+	m := memoryFile{Entries: []memoryEntry{{User: current, Assistant: "答复", Sources: "https://example.org"}}}
+	summary := p.summaryMessages(task, m, 1)
+	instructions := fmt.Sprint(summary[0].Content)
+	if !strings.Contains(instructions, "按发言者") || !strings.Contains(instructions, "未经确认") || strings.Contains(fmt.Sprint(summary), "example.org") || strings.Contains(instructions, g.Persona) {
+		t.Fatalf("unexpected summary prompt: %+v", summary)
+	}
+}
+
+func TestWebSearchFetchAndPrivateSources(t *testing.T) {
 	host := &fakeHost{dir: t.TempDir()}
 	var modelCalls atomic.Int32
 	const citedURL = "https://example.com/release?id=123"
@@ -78,7 +157,7 @@ func TestWebSearchFetchAndCitedSources(t *testing.T) {
 					!page.Truncated || !strings.HasPrefix(page.Content, "正文") || len(content) > webResultLimit {
 					t.Errorf("wrong bounded page result: %#v (%v)", last, err)
 				}
-				return modelText(fmt.Sprintf("已读到版本变更。<ref>%s</ref> 第二项也在原文里。<ref>%s</ref><ref>made-up</ref>", citedID, citedID)), nil
+				return modelText("已读到版本变更。第二项也在原文里。"), nil
 			}
 		}
 		return nil, fmt.Errorf("unexpected request: %s", req.URL)
@@ -94,7 +173,7 @@ func TestWebSearchFetchAndCitedSources(t *testing.T) {
 		run.Usage.Fetch != 1 || run.Usage.Tools != 2 || run.Usage.Model != 3 {
 		t.Fatalf("unexpected run: %#v", run)
 	}
-	const wantReply = "已读到版本变更。[1] 第二项也在原文里。[1]\n\n来源\n[1] Release notes\n" + citedURL
+	const wantReply = "已读到版本变更。第二项也在原文里。"
 	sent := host.messages()
 	if len(sent) != 1 || len(sent[0]) != 2 || sent[0][1].Text != wantReply {
 		t.Fatalf("QQ reply = %#v", sent)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strconv"
 	"time"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 

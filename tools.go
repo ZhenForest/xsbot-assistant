@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
@@ -42,7 +41,7 @@ func (p *assistant) registerTools() {
 
 func (p *assistant) registerTool(t registeredTool) {
 	var schema map[string]json.RawMessage
-	if _, exists := p.tools[t.spec.Name]; exists || !asciiToken(t.spec.Name, 64) ||
+	if _, exists := p.tools[t.spec.Name]; exists || nativeWebTool(t.spec.Name) || !asciiToken(t.spec.Name, 64) ||
 		strings.Contains(t.spec.Name, ".") || t.spec.Description == "" ||
 		sdk.DecodeConfiguration(t.spec.Schema, &schema) != nil || string(schema["type"]) != `"object"` ||
 		!t.readOnly || t.timeout <= 0 || t.timeout > 15*time.Second || t.resultLimit <= 0 || t.resultLimit > 8<<10 ||
@@ -55,8 +54,10 @@ func (p *assistant) registerTool(t registeredTool) {
 func (p *assistant) modelTools(names string) []modelTool {
 	out := make([]modelTool, 0)
 	for _, name := range tokens(names) {
-		if t, ok := p.tools[name]; ok {
-			out = append(out, modelTool{Type: "function", Function: t.spec})
+		if nativeWebTool(name) {
+			out = append(out, modelTool{Type: name})
+		} else if t, ok := p.tools[name]; ok {
+			out = append(out, modelTool{Type: "function", Function: &t.spec})
 		}
 	}
 	return out

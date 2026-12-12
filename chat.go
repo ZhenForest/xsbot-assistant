@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
@@ -139,9 +138,9 @@ func chatInput(m sdk.Message, now time.Time, sender string) ([]chatPart, error) 
 		return nil, errors.New("no_chat_content")
 	}
 	if hasAttachment && !hasQuestion {
-		parts = append(parts, chatPart{text: "\n请概述这份附件的主要内容。"})
+		parts = append(parts, chatPart{text: "\n[发言者提供了文件附件，未附带文字问题]"})
 	} else if m.WasAtBot && hasQuotedContent && !hasQuestion {
-		parts = append(parts, chatPart{text: "\n请回应上面引用的发言。"})
+		parts = append(parts, chatPart{text: "\n[发言者引用了上述消息，未附带文字问题]"})
 	}
 	stamp, ok := messageTime(m)
 	label := "消息时间"
@@ -209,12 +208,13 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 		if part.Type == "attachment" || part.Type == "attachment_image" {
 			current[i] = memoryPart{Type: "text", Text: part.Text}
 			reply.reasoning = nil
+			reply.web = nil
 		}
 	}
 	p.publish(ctx, t, replyParts(t.ref, reply.text), func(confirmed time.Time) error {
 		return p.appendMemory(t.target, m, memoryEntry{
 			ID: t.run.ID, Kind: "chat", User: current, Assistant: reply.text, Sources: reply.sources,
-			Confirmed: confirmed, Reasoning: reply.reasoning,
+			Confirmed: confirmed, Reasoning: reply.reasoning, Web: reply.web,
 		})
 	})
 }
@@ -247,14 +247,15 @@ func replyParts(ref sdk.MessageRef, text string) []sdk.OutSegment {
 type chatAnswer struct {
 	text, sources string
 	reasoning     *rememberedReasoning
+	web           *webHistory
 }
 
 func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelMessage, tools []modelTool) (chatAnswer, string, error) {
 	var reasoning *rememberedReasoning
-	if provider := t.config.reasoningProvider(); provider != "" {
-		reasoning = &rememberedReasoning{Provider: provider}
+	if t.config.Protocol == "deepseek" && (t.config.Thinking || hasNativeWeb(tools)) {
+		reasoning = &rememberedReasoning{Provider: t.config.historyProvider()}
 	}
-	var weatherLinks []string
+	var weatherLinks, readLinks []string
 	usedWeb := false
 	for t.run.Usage.Model < 4 {
 		if !fitsInput(messages, t.config.InputBudget) {
@@ -268,15 +269,19 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 			return chatAnswer{}, "model", err
 		}
 		if text, ok := finalText(reply, 64<<10); ok {
+			var web *webHistory
 			if reasoning != nil {
 				reasoning.Final = reply.Reasoning
-				if reasoning.Final == nil && len(reasoning.Steps) == 0 {
+				if len(reply.ServerCalls) != 0 || slices.ContainsFunc(reasoning.Steps, func(s reasoningStep) bool { return s.ServerCalls != "" }) {
+					web = &webHistory{rememberedReasoning: *reasoning, Content: *reply.Text, ServerCalls: string(reply.ServerCalls)}
+					reasoning = nil
+				} else if !t.config.Thinking || reasoning.Final == nil && len(reasoning.Steps) == 0 {
 					reasoning = nil
 				}
 			}
 			var links []string
-			if usedWeb {
-				text, links = renderWebReferences(text, t.webSources)
+			if usedWeb || len(reply.Citations) != 0 {
+				text, links = webReply(*reply.Text, t.webSources, readLinks, reply.Citations)
 				if text == "" || len(text) > 64<<10 {
 					return chatAnswer{}, "model", errors.New("invalid_output")
 				}
@@ -284,7 +289,7 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 			for _, link := range weatherLinks {
 				links = appendReplySource(links, link)
 			}
-			return chatAnswer{text: text, sources: strings.Join(links, "\n"), reasoning: reasoning}, "", nil
+			return chatAnswer{text: text, sources: strings.Join(links, "\n"), reasoning: reasoning, web: web}, "", nil
 		}
 		if reply.Finish != "tool_calls" || len(reply.Calls) == 0 || len(tools) == 0 {
 			return chatAnswer{}, "model", errors.New("invalid_output")
@@ -294,12 +299,12 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 		}
 		ids := map[string]bool{}
 		for _, call := range reply.Calls {
-			if call.Type != "function" || ids[call.ID] {
+			if call.Type != "function" || ids[call.ID] || nativeWebTool(call.Function.Name) {
 				return chatAnswer{}, "tool", errors.New("invalid_tool_call")
 			}
 			ids[call.ID] = true
 		}
-		step := reasoningStep{Text: reply.Text, Calls: reply.Calls}
+		step := reasoningStep{Text: reply.Text, Calls: reply.Calls, ServerCalls: string(reply.ServerCalls)}
 		if reasoning != nil {
 			step.Reasoning = reply.Reasoning
 			step.Results = make([]string, 0, len(reply.Calls))
@@ -317,6 +322,12 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 			switch call.Function.Name {
 			case webSearchToolName, webFetchToolName:
 				usedWeb = true
+				if call.Function.Name == webFetchToolName {
+					var page webPage
+					if json.Unmarshal([]byte(result), &page) == nil && page.Status == "ok" {
+						readLinks = appendReplySource(readLinks, page.URL)
+					}
+				}
 			case weatherToolName:
 				var weather forecastResult
 				if json.Unmarshal([]byte(result), &weather) == nil && weather.Status == "ok" && weather.Data != nil {

@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 

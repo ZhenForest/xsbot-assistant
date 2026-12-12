@@ -2,7 +2,6 @@ package main
 
 import (
 	"time"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 

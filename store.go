@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
@@ -118,13 +117,15 @@ func syncDirectory(dir string) error {
 }
 
 type usage struct {
-	Input   int64 `json:"input_tokens,omitempty"`
-	Output  int64 `json:"output_tokens,omitempty"`
-	Model   int   `json:"model_calls,omitempty"`
-	Tools   int   `json:"tool_calls,omitempty"`
-	Search  int   `json:"search_calls,omitempty"`
-	Fetch   int   `json:"fetch_calls,omitempty"`
-	Weather int   `json:"weather_api_calls,omitempty"`
+	Input        int64       `json:"input_tokens,omitempty"`
+	Output       int64       `json:"output_tokens,omitempty"`
+	Model        int         `json:"model_calls,omitempty"`
+	Tools        int         `json:"tool_calls,omitempty"`
+	Search       int         `json:"search_calls,omitempty"`
+	Fetch        int         `json:"fetch_calls,omitempty"`
+	Weather      int         `json:"weather_api_calls,omitempty"`
+	Server       serverUsage `json:"server_tool_use,omitzero"`
+	ServerErrors []string    `json:"server_tool_errors,omitempty"`
 }
 
 type runRecord struct {

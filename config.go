@@ -12,7 +12,6 @@ import (
 	_ "time/tzdata"
 	"unicode"
 	"unicode/utf8"
-
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
@@ -87,6 +86,87 @@ type configForm struct {
 	ClearFilesKey   bool           `json:"clear_files_key"`
 	ClearSearchKey  bool           `json:"clear_search_key"`
 	ClearWeatherKey bool           `json:"clear_weather_uapi_key"`
+}
+
+// Only the management form expands tools into checkboxes. Stored groupSettings
+// and the running permission checks keep the same normalized tool names.
+type groupForm struct {
+	groupSettings
+	LegacyTools  *string `json:"tools,omitempty"`
+	NativeSearch *bool   `json:"deepseek_web_search,omitempty"`
+	NativeRead   *bool   `json:"deepseek_read_url,omitempty"`
+	Search       *bool   `json:"web_search,omitempty"`
+	Fetch        *bool   `json:"web_fetch,omitempty"`
+	Weather      *bool   `json:"get_weather,omitempty"`
+}
+
+// These fields shadow the embedded groups and tools fields at the JSON boundary.
+type formFields configForm
+type managementForm struct {
+	formFields
+	Groups []groupForm `json:"groups"`
+}
+
+func (g groupForm) toolFields() map[string]*bool {
+	return map[string]*bool{
+		nativeSearch: g.NativeSearch, nativeRead: g.NativeRead,
+		webSearchToolName: g.Search, webFetchToolName: g.Fetch, weatherToolName: g.Weather,
+	}
+}
+
+func (f configForm) MarshalJSON() ([]byte, error) {
+	form := managementForm{formFields: formFields(f), Groups: make([]groupForm, len(f.Groups))}
+	for i, group := range f.Groups {
+		row := groupForm{
+			groupSettings: group,
+			NativeSearch:  new(bool), NativeRead: new(bool),
+			Search: new(bool), Fetch: new(bool), Weather: new(bool),
+		}
+		fields := row.toolFields()
+		for _, name := range tokens(group.Tools) {
+			flag, ok := fields[name]
+			if !ok {
+				return nil, fmt.Errorf("群聊配置第 %d 项，工具 %s 缺少表单选项", i+1, name)
+			}
+			*flag = true
+		}
+		form.Groups[i] = row
+	}
+	return json.Marshal(form)
+}
+
+func (f *configForm) UnmarshalJSON(data []byte) error {
+	form := managementForm{formFields: formFields(*f)}
+	if err := sdk.DecodeConfiguration(data, &form); err != nil {
+		return errors.New("配置 JSON 无效")
+	}
+	if form.Groups == nil {
+		return errors.New("缺少群聊配置列表")
+	}
+	form.formFields.Groups = make([]groupSettings, len(form.Groups))
+	for i, row := range form.Groups {
+		group := row.groupSettings
+		fields := row.toolFields()
+		var enabled []string
+		for name, flag := range fields {
+			// Accept the old text field or a complete set of checkboxes, never a mix.
+			if (flag == nil) != (row.LegacyTools != nil) {
+				return fmt.Errorf("群聊配置第 %d 项，工具选项不完整或格式冲突，请重新读取配置", i+1)
+			}
+			if flag != nil && *flag {
+				enabled = append(enabled, name)
+			}
+		}
+		if row.LegacyTools != nil {
+			group.Tools = *row.LegacyTools
+		} else {
+			slices.Sort(enabled)
+			group.Tools = strings.Join(enabled, ",")
+		}
+		form.formFields.Groups[i] = group
+	}
+	*f = configForm(form.formFields)
+	return nil
 }
 
 func defaultConfig() config {
@@ -202,7 +282,7 @@ func asciiToken(s string, limit int) bool {
 
 func (p *assistant) validateTools(s string) bool {
 	for _, name := range tokens(s) {
-		if _, ok := p.tools[name]; !ok {
+		if _, ok := p.tools[name]; !ok && !nativeWebTool(name) {
 			return false
 		}
 	}
@@ -282,6 +362,9 @@ func (p *assistant) validateConfig(c *config) error {
 		if !p.validateTools(g.Tools) {
 			return fmt.Errorf("群聊配置第 %d 项，允许的工具含未知名称", i+1)
 		}
+		if slices.ContainsFunc(tokens(g.Tools), nativeWebTool) && (c.Protocol != "deepseek" || c.Model != "deepseek-flash") {
+			return fmt.Errorf("群聊配置第 %d 项，请在基本配置中选择 deepseek 协议和 deepseek-flash 模型，或取消勾选 DeepSeek 原生搜索、DeepSeek 阅读链接", i+1)
+		}
 		groups[g.ID] = true
 	}
 	for i, s := range c.Schedules {
@@ -331,8 +414,8 @@ func (p *assistant) SaveConfiguration(ctx context.Context, revision, values stri
 	form := configForm{serviceSettings: serviceSettings{
 		MaxRounds: old.MaxRounds, KeepRounds: old.KeepRounds, SummaryTokens: old.SummaryTokens,
 	}}
-	if sdk.DecodeConfiguration([]byte(values), &form) != nil {
-		return errors.New("配置 JSON 无效")
+	if err := form.UnmarshalJSON([]byte(values)); err != nil {
+		return err
 	}
 	if form.Schedules == nil && len(old.Schedules) != 0 {
 		return errors.New("缺少每日定时任务列表，请重新读取配置。如需删除全部任务，请提交空列表")
