@@ -247,6 +247,10 @@ func (p *assistant) queryRuns(ctx context.Context, c *config, arg runSelector, d
 		if detail {
 			for _, r := range l.Runs {
 				if r.ID == arg.ID && (r.inFlight() || !r.Created.Before(cutoff)) {
+					// Keep the prior answer preview without exposing private history or tool traces.
+					if r.Pending != nil {
+						r.LegacyAnswer, r.Pending = r.Pending.Entry.Assistant, nil
+					}
 					b, err := json.MarshalIndent(r, "", "  ")
 					return string(b), err
 				}

@@ -267,6 +267,45 @@ func (s toolMemorySettings) expire(entries []memoryEntry, now time.Time) {
 	}
 }
 
+// Compression replaces a prefix with a summary and may discard the oldest
+// web traces. A retry only needs these changes and the new turn.
+type pendingReply struct {
+	Entry     memoryEntry `json:"entry"`
+	Base      string      `json:"base,omitempty"`
+	Removed   int         `json:"removed,omitempty"`
+	Summary   string      `json:"summary,omitempty"`
+	WebBefore int         `json:"web_before,omitempty"`
+}
+
+func newPendingReply(entry memoryEntry, before, after memoryFile) *pendingReply {
+	r := &pendingReply{Entry: entry, Base: before.Revision, Removed: len(before.Entries) - len(after.Entries)}
+	if r.Removed > 0 {
+		r.Summary = after.Summary
+	}
+	for _, e := range after.Entries {
+		if e.Web != nil {
+			break
+		}
+		r.WebBefore++
+	}
+	return r
+}
+
+func (r *pendingReply) history(m memoryFile) memoryFile {
+	// Another turn may have committed during the retry delay.
+	if m.Revision != r.Base || r.Removed < 0 || r.Removed > len(m.Entries) ||
+		r.WebBefore < 0 || r.WebBefore > len(m.Entries)-r.Removed {
+		return m
+	}
+	if r.Removed > 0 {
+		m.Summary, m.Entries = r.Summary, m.Entries[r.Removed:]
+	}
+	for i := range r.WebBefore {
+		m.Entries[i].Web = nil
+	}
+	return m
+}
+
 func (p *assistant) appendMemory(target sdk.Target, m memoryFile, entry memoryEntry, policy toolMemorySettings) error {
 	current, old, err := p.readMemory(target)
 	if err != nil {

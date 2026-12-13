@@ -24,6 +24,7 @@ const (
 )
 
 var errUncertainWrite = errors.New("state durability uncertain")
+var errStateTooLarge = errors.New("state exceeds size limit")
 
 func newID() string {
 	var id [16]byte
@@ -62,7 +63,7 @@ func readFile(path string, limit int) ([]byte, error) {
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if len(b) > limit {
-		return nil, errors.New("state exceeds size limit")
+		return nil, errStateTooLarge
 	}
 	return b, err
 }
@@ -70,7 +71,7 @@ func readFile(path string, limit int) ([]byte, error) {
 func encode(value any, limit int) ([]byte, error) {
 	b, err := json.Marshal(value)
 	if err == nil && len(b) > limit {
-		return nil, errors.New("state exceeds size limit")
+		return nil, errStateTooLarge
 	}
 	return b, err
 }
@@ -117,15 +118,16 @@ func syncDirectory(dir string) error {
 }
 
 type usage struct {
-	Input        int64       `json:"input_tokens,omitempty"`
-	Output       int64       `json:"output_tokens,omitempty"`
-	Model        int         `json:"model_calls,omitempty"`
-	Tools        int         `json:"tool_calls,omitempty"`
-	Search       int         `json:"search_calls,omitempty"`
-	Fetch        int         `json:"fetch_calls,omitempty"`
-	Weather      int         `json:"weather_api_calls,omitempty"`
-	Server       serverUsage `json:"server_tool_use,omitzero"`
-	ServerErrors []string    `json:"server_tool_errors,omitempty"`
+	ScheduleWritten bool        `json:"schedule_written,omitempty"`
+	Input           int64       `json:"input_tokens,omitempty"`
+	Output          int64       `json:"output_tokens,omitempty"`
+	Model           int         `json:"model_calls,omitempty"`
+	Tools           int         `json:"tool_calls,omitempty"`
+	Search          int         `json:"search_calls,omitempty"`
+	Fetch           int         `json:"fetch_calls,omitempty"`
+	Weather         int         `json:"weather_api_calls,omitempty"`
+	Server          serverUsage `json:"server_tool_use,omitzero"`
+	ServerErrors    []string    `json:"server_tool_errors,omitempty"`
 }
 
 type runRecord struct {
@@ -135,10 +137,11 @@ type runRecord struct {
 	RetryAt        time.Time         `json:"retry_at,omitzero"`
 	Notice         bool              `json:"failure_notice,omitempty"`
 	NoticeResult   string            `json:"notice_result,omitempty"`
-	Answer         string            `json:"pending_answer,omitempty"`
+	Pending        *pendingReply     `json:"pending_reply,omitempty"`
+	LegacyAnswer   string            `json:"pending_answer,omitempty"`
+	LegacyWrites   map[string]string `json:"schedule_writes,omitempty"`
 	PlanTools      string            `json:"plan_tools,omitempty"`
 	PlanGeneration *uint64           `json:"plan_memory_generation,omitempty"`
-	Writes         map[string]string `json:"schedule_writes,omitempty"`
 	ID             string            `json:"id"`
 	Origin         string            `json:"origin"`
 	ScheduleID     string            `json:"schedule_id,omitempty"`
@@ -192,7 +195,13 @@ func (p *assistant) readLedger(group string) (ledger, error) {
 		return l, errors.New("run_ledger_invalid")
 	}
 	seen := make(map[string]bool, len(l.Runs))
-	for _, r := range l.Runs {
+	for i := range l.Runs {
+		r := &l.Runs[i]
+		// 0.5.0 cached the results of successful writes. Only their presence matters.
+		if len(r.LegacyWrites) != 0 {
+			r.Usage.ScheduleWritten = true
+			r.LegacyWrites = nil
+		}
 		_, targetErr := groupTarget(r.Group)
 		chat := r.Origin == "chat" && r.ScheduleID == "" && r.Slot.IsZero()
 		scheduled := r.Origin == "scheduled" && opaqueID(r.ScheduleID) && !r.Slot.IsZero()
@@ -244,9 +253,8 @@ func (p *assistant) putRun(r runRecord) error {
 	if err != nil {
 		return err
 	}
-	if !r.inFlight() {
-		r.Answer = ""
-		r.Writes = nil
+	if r.Status != "retry_wait" || r.Notice {
+		r.Pending, r.LegacyAnswer = nil, ""
 	}
 	index := slices.IndexFunc(l.Runs, func(old runRecord) bool { return old.ID == r.ID })
 	if index < 0 {
@@ -287,7 +295,15 @@ func (p *assistant) putRun(r runRecord) error {
 		stat.update(r)
 		l.Plans[r.ScheduleID] = stat
 	}
-	if err := p.writeLedger(r.Group, l); err != nil {
+	err = p.writeLedger(r.Group, l)
+	if errors.Is(err, errStateTooLarge) && r.Pending != nil {
+		// A single native web trace can fill the ledger. Keep the visible turn,
+		// sources and summary so the send can still be retried after restart.
+		r.Pending.Entry.Web, r.Pending.Entry.Reasoning = nil, nil
+		p.host.Log("WARN", "retry_trace_too_large "+r.ID)
+		err = p.writeLedger(r.Group, l)
+	}
+	if err != nil {
 		return err
 	}
 	p.progress[r.ScheduleID] = stat
@@ -337,7 +353,7 @@ func (p *assistant) recoverLedger(group string, c *config) error {
 				p.progress[r.ScheduleID] = stat
 			}
 		}
-		r.Answer, r.Writes = "", nil
+		r.Pending, r.LegacyAnswer = nil, ""
 	}
 	if changed {
 		return p.writeLedger(group, l)

@@ -190,37 +190,50 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 		t.run.PlanGeneration = &generation
 		t.run.PlanTools = g.Tools
 	}
-	if t.run.Answer != "" {
-		current := make([]memoryPart, 0, len(t.parts))
-		for _, part := range t.parts {
-			current = append(current, memoryPart{Type: "text", Text: part.text})
+	reply := t.run.Pending
+	if reply == nil {
+		var phase string
+		reply, phase, err = p.prepareReply(ctx, t, g, m)
+		if err != nil {
+			p.chatFailure(ctx, t, phase, err)
+			return
 		}
-		p.publish(ctx, t, replyParts(t.ref, t.run.Answer), func(confirmed time.Time) error {
-			return p.appendMemory(t.target, m, memoryEntry{ID: t.run.ID, Kind: "chat", User: current, Assistant: t.run.Answer, Confirmed: confirmed}, t.config.ToolMemory)
-		})
-		return
+		if t.run.ScheduleID != "" {
+			t.run.Pending = reply
+			t.run.LegacyAnswer = ""
+		}
 	}
-	if t.config.ModelKey == "" {
-		p.chatFailure(ctx, t, "model", errors.New("credential_missing"))
-		return
+	p.publish(ctx, t, replyParts(t.ref, reply.Entry.Assistant), func(confirmed time.Time) error {
+		entry := reply.Entry
+		entry.Confirmed = confirmed
+		return p.appendMemory(t.target, reply.history(m), entry, t.config.ToolMemory)
+	})
+}
+
+func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, m memoryFile) (*pendingReply, string, error) {
+	if t.config.ModelKey == "" && t.run.LegacyAnswer == "" {
+		return nil, "model", errors.New("credential_missing")
 	}
 	current, phase, err := p.prepareChatParts(ctx, t, g)
 	if err != nil {
-		p.chatFailure(ctx, t, phase, err)
-		return
+		return nil, phase, err
+	}
+	entry := memoryEntry{ID: t.run.ID, Kind: "chat", User: current}
+	if t.run.LegacyAnswer != "" {
+		// 0.5.0 stored only the final text. The scheduled input is deterministic.
+		entry.Assistant = t.run.LegacyAnswer
+		return &pendingReply{Entry: entry}, "", nil
 	}
 	t.config.ToolMemory.expire(m.Entries, p.now())
-	m, err = p.compress(ctx, t, g, m, current)
+	history, err := p.compress(ctx, t, g, m, current)
 	if err != nil {
-		p.chatFailure(ctx, t, "summary", err)
-		return
+		return nil, "summary", err
 	}
-	messages := p.messagesFor(t, g, m, current)
+	messages := p.messagesFor(t, g, history, current)
 	tools := p.modelTools(g.Tools)
 	reply, phase, err := p.chatResponse(ctx, t, messages, tools)
 	if err != nil {
-		p.chatFailure(ctx, t, phase, err)
-		return
+		return nil, phase, err
 	}
 	// Preserve the question, attachment label and visible reply. The file
 	// reference and document-derived tool/analysis context are task-local.
@@ -231,9 +244,6 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 			reply.web = nil
 		}
 	}
-	if t.run.ScheduleID != "" {
-		t.run.Answer = reply.text
-	}
 	for _, v := range t.toolResults {
 		if v.name == scheduleToolName {
 			reply.reasoning = nil
@@ -241,12 +251,9 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 			break
 		}
 	}
-	p.publish(ctx, t, replyParts(t.ref, reply.text), func(confirmed time.Time) error {
-		return p.appendMemory(t.target, m, memoryEntry{
-			ID: t.run.ID, Kind: "chat", User: current, Assistant: reply.text, Sources: reply.sources,
-			Confirmed: confirmed, Reasoning: reply.reasoning, Web: reply.web,
-		}, t.config.ToolMemory)
-	})
+	entry.Assistant, entry.Sources = reply.text, reply.sources
+	entry.Reasoning, entry.Web = reply.reasoning, reply.web
+	return newPendingReply(entry, m, history), "", nil
 }
 
 func (p *assistant) chatFailure(ctx context.Context, t *task, phase string, err error) {

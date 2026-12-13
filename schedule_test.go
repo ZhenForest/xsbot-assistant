@@ -207,6 +207,188 @@ func TestScheduleToolOperationsAndIsolation(t *testing.T) {
 	ok(fmt.Sprintf(`{"action":"delete","id":%q}`, s.ID))
 }
 
+func TestScheduleDistinctCallsUseLatestState(t *testing.T) {
+	p, clock, s := newScheduleTest(t, &fakeHost{dir: t.TempDir()}, nil, scheduleForm{Remaining: 5})
+	ctx := context.Background()
+	for _, attempt := range []int{1, 2} {
+		c, _ := p.managementConfig(ctx, "")
+		job := &task{run: runRecord{Origin: "scheduled", Group: "103", Try: attempt}, config: c, messageAt: clock.now()}
+		if attempt == 2 {
+			job.run.PreviousUsage = []usage{{Model: 1}}
+		}
+		for i, action := range []string{"disable", "enable", "disable"} {
+			args := fmt.Sprintf(`{"action":%q,"id":%q}`, action, s.ID)
+			out, err := p.invokeTool(ctx, job, newID(), scheduleToolName, args)
+			if err != nil || !strings.Contains(out, `"success":true`) || stoppedPlan(p, s.ID) != (action == "disable") {
+				t.Fatalf("attempt %d call %d: %s %v", attempt, i, out, err)
+			}
+		}
+	}
+}
+
+func TestScheduleRecreateAndReplay(t *testing.T) {
+	p, clock, _ := newScheduleTest(t, &fakeHost{dir: t.TempDir()}, nil, scheduleForm{Remaining: 5})
+	ctx := context.Background()
+	c, _ := p.managementConfig(ctx, "")
+	job := &task{run: runRecord{Origin: "chat", Group: "103"}, config: c, messageAt: clock.now()}
+	invoke := func(id, args string) string {
+		t.Helper()
+		out, err := p.invokeTool(ctx, job, id, scheduleToolName, args)
+		if err != nil || !strings.Contains(out, `"success":true`) {
+			t.Fatal(out, err)
+		}
+		return out
+	}
+	create := `{"action":"create","prompt":"wake","schedule":{"type":"once","after_minutes":12}}`
+	first := invoke("a", create)
+	c, _ = p.managementConfig(ctx, "")
+	id := c.Schedules[1].ID
+	invoke("b", fmt.Sprintf(`{"action":"delete","id":%q}`, id))
+	if invoke("a", create) != first || job.run.Usage.Tools != 2 {
+		t.Fatal("duplicate call was executed twice")
+	}
+	last := invoke("c", create)
+	c, _ = p.managementConfig(ctx, "")
+	if len(c.Schedules) != 2 || c.Schedules[1].ID == id || !strings.Contains(last, c.Schedules[1].ID) {
+		t.Fatal("recreated task did not get a fresh ID")
+	}
+}
+
+func TestScheduleRetryMemory(t *testing.T) {
+	for _, scenario := range []string{"direct", "restart", "new_chat", "clear"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := &fakeHost{dir: t.TempDir()}
+			var sends, models atomic.Int32
+			h.send = func(target sdk.Target) (sdk.SendResult, error) {
+				if sends.Add(1) == 1 && scenario != "direct" {
+					return sdk.SendResult{}, &sdk.Error{Kind: sdk.Unavailable}
+				}
+				return sdk.SendResult{Ref: sdk.MessageRef{Target: target, ID: 2}, ConfirmedAt: time.Now()}, nil
+			}
+			tr := func(*http.Request) (*http.Response, error) {
+				if models.Add(1) == 1 {
+					return modelText("compressed"), nil
+				}
+				return jsonResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_content":"trace","server_tool_calls":` + readSteps + `,"annotations":[{"type":"url_citation","url_citation":{"start_index":0,"end_index":3,"url":"https://example.org/a"}}]}}]}`), nil
+			}
+			p, clock, s := newScheduleTest(t, h, tr, scheduleForm{Remaining: 1})
+			cfg := configureTest(t, p, func(f *configForm) {
+				f.MaxRounds, f.KeepRounds = 2, 1
+				f.Groups[0].Tools = nativeRead
+			})
+			target, _ := groupTarget("103")
+			m := emptyMemory()
+			m.Revision = newID()
+			m.Entries = []memoryEntry{historyEntry(clock.now()), historyEntry(clock.now())}
+			newTurn := historyEntry(clock.now())
+			if err := p.writeMemory(target, m, nil); err != nil {
+				t.Fatal(err)
+			}
+			clock.advance(p, 60)
+			if scenario != "direct" {
+				until(t, func() bool { return pendingTry(p, s.ID, 1) })
+				p.stateMu.Lock()
+				id := p.progress[s.ID].Pending.ID
+				p.stateMu.Unlock()
+				detail, err := p.queryRuns(context.Background(), cfg, runSelector{ID: id, Group: "103"}, true)
+				if err != nil || strings.Contains(detail, "opaque-1") || strings.Contains(detail, "compressed") {
+					t.Fatal("private retry data in run detail", err)
+				}
+				switch scenario {
+				case "restart":
+					closeTestPlugin(t, p)
+					p = pluginForTest(t, h, clock.now, tr)
+				case "new_chat":
+					if err := p.appendMemory(target, m, newTurn, cfg.ToolMemory); err != nil {
+						t.Fatal(err)
+					}
+				case "clear":
+					if _, err := p.clearMemory(context.Background(), cfg.Revision, "103"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clock.advance(p, 30)
+			}
+			until(t, func() bool { return stoppedPlan(p, s.ID) })
+			got, _, err := p.readMemory(target)
+			if err != nil || models.Load() != 2 {
+				t.Fatal("memory or model count", err, models.Load())
+			}
+			if scenario == "clear" {
+				if len(got.Entries) != 0 || sends.Load() != 1 {
+					t.Fatal("cleared memory was restored or reply resent")
+				}
+				return
+			}
+			want, summary, previous := 2, "compressed", m.Entries[1].ID
+			if scenario == "new_chat" {
+				want, summary, previous = 4, "", newTurn.ID
+			}
+			if len(got.Entries) != want || got.Summary != summary || got.Entries[want-2].ID != previous {
+				t.Fatalf("history: %d entries, summary %q", len(got.Entries), got.Summary)
+			}
+			last := got.Entries[want-1]
+			if last.Web == nil || last.Web.ServerCalls != readSteps || last.Web.Final == nil || *last.Web.Final != "trace" ||
+				last.Sources != "https://example.org/a" || last.Confirmed.IsZero() || last.Assistant != "answer" {
+				t.Fatalf("incomplete reply: %+v", last)
+			}
+		})
+	}
+}
+
+func TestScheduleRetryLedgerBudget(t *testing.T) {
+	h := &fakeHost{dir: t.TempDir()}
+	p, clock, s := newScheduleTest(t, h, nil, scheduleForm{Remaining: 1})
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	r := runRecord{ID: newID(), Origin: "scheduled", Group: s.Group, ScheduleID: s.ID, ScheduleRev: s.Revision,
+		Try: 1, Created: clock.now(), Slot: clock.now()}
+	entry := historyEntry(clock.now())
+	entry.ID = r.ID
+	entry.Web = &webHistory{Content: "answer", ServerCalls: strings.Replace(readSteps, "opaque-1", strings.Repeat("x", ledgerLimit), 1)}
+	r.Pending = &pendingReply{Entry: entry}
+	r.deferRetry(clock.now())
+	if err := p.putRun(r); err != nil {
+		t.Fatal(err)
+	}
+	l, err := p.readLedger(s.Group)
+	if err != nil || len(l.Runs) != 1 || l.Runs[0].Status != "retry_wait" || l.Runs[0].Pending == nil {
+		t.Fatal("lost retry", err)
+	}
+	got := l.Runs[0].Pending.Entry
+	if got.Web != nil || got.Assistant != entry.Assistant || got.Sources != entry.Sources {
+		t.Fatal("did not preserve visible reply and sources")
+	}
+}
+
+func TestScheduleLegacyRetry(t *testing.T) {
+	h := &fakeHost{dir: t.TempDir()}
+	p, clock, s := newScheduleTest(t, h, nil, scheduleForm{Remaining: 1})
+	closeTestPlugin(t, p)
+	slot := clock.now().Add(time.Minute)
+	id := newID()
+	// Use the original wire format so a rename of a legacy field fails the test.
+	raw := fmt.Sprintf(`{"schema_version":1,"runs":[{"id":%q,"group":"103","origin":"scheduled",
+	"status":"retry_wait","schedule_id":%q,"schedule_revision":%q,"schedule_attempt":1,
+	"scheduled_at":%q,"created_at":%q,"retry_at":%q,"pending_answer":"legacy",
+	"schedule_writes":{"old":"cached result"}}],"schedule_progress":{%q:{"triggered":1,"slot":%q}}}`,
+		id, s.ID, s.Revision, slot.Format(time.RFC3339), slot.Format(time.RFC3339), slot.Add(30*time.Second).Format(time.RFC3339), s.ID, slot.Format(time.RFC3339))
+	if err := writeFile(p.ledgerPath("103"), []byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	p = pluginForTest(t, h, clock.now, func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected model request")
+		return nil, fmt.Errorf("offline")
+	})
+	clock.advance(p, 90)
+	until(t, func() bool { return stoppedPlan(p, s.ID) })
+	run := terminalRun(t, p, "103", id)
+	if run.Memory != "memory_committed" || len(run.PreviousUsage) != 1 || !run.PreviousUsage[0].ScheduleWritten ||
+		len(h.messages()) != 1 || h.messages()[0][0].Text != "legacy" || run.Pending != nil || run.LegacyAnswer != "" {
+		t.Fatalf("legacy retry: %+v", run)
+	}
+}
+
 func TestScheduledToolCanDisableItself(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir()}
 	var id atomic.Value
@@ -302,7 +484,7 @@ func TestScheduleOverlapAndStaleFormBalance(t *testing.T) {
 func TestScheduleRetryAfterToolMutation(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir()}
 	var models atomic.Int32
-	p, clock, s := newScheduleTest(t, h, func(r *http.Request) (*http.Response, error) {
+	tr := func(r *http.Request) (*http.Response, error) {
 		step := models.Add(1)
 		if step == 1 || step == 3 {
 			args := `{"action":"create","prompt":"child","schedule":{"type":"daily","times":["12:00"]}}`
@@ -311,10 +493,17 @@ func TestScheduleRetryAfterToolMutation(t *testing.T) {
 		if step == 2 {
 			return nil, fmt.Errorf("temporary error")
 		}
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), "先前已完成定时任务变更") {
+			t.Error("retry returned a stale success instead of reporting the prior write")
+		}
 		return modelText("child added"), nil
-	}, scheduleForm{Remaining: 1})
+	}
+	p, clock, s := newScheduleTest(t, h, tr, scheduleForm{Remaining: 1})
 	clock.advance(p, 60)
 	until(t, func() bool { return pendingTry(p, s.ID, 1) })
+	closeTestPlugin(t, p)
+	p = pluginForTest(t, h, clock.now, tr)
 	clock.advance(p, 30)
 	until(t, func() bool { return stoppedPlan(p, s.ID) })
 	c, _ := p.managementConfig(context.Background(), "")

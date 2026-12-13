@@ -62,7 +62,6 @@ func (r *runRecord) deferRetry(now time.Time) {
 	if r.Try >= 4 {
 		r.Notice = true
 		r.RetryAt = now.UTC()
-		r.Answer = ""
 	}
 }
 

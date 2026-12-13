@@ -175,11 +175,10 @@ func (p *assistant) manageSchedule(ctx context.Context, t *task, identity toolId
 		}
 		return json.Marshal(map[string]any{"success": true, "tasks": items, "total": total, "next_offset": a.Offset + len(items)})
 	}
-	// Replayed calls after a failed model continuation must not repeat a write.
-	normalized, _ := json.Marshal(a)
-	key := stableID(string(normalized))
-	if result, ok := t.run.Writes[key]; ok {
-		return json.RawMessage(result), nil
+	// invokeTool deduplicates call IDs. Only a previous attempt can make
+	// this attempt read-only, even if multiple calls have identical arguments.
+	if a.Action != "get" && slices.ContainsFunc(t.run.PreviousUsage, func(u usage) bool { return u.ScheduleWritten }) {
+		return scheduleError("先前已完成定时任务变更，本次重试请查询最新状态，不再重复写入")
 	}
 	i := slices.IndexFunc(c.Schedules, func(s schedule) bool { return s.Group == identity.Group && s.ID == a.ID })
 	var old schedule
@@ -194,9 +193,6 @@ func (p *assistant) manageSchedule(ctx context.Context, t *task, identity toolId
 	}
 	if i >= 0 && t.observedPlans[old.ID] != old.Revision {
 		return scheduleError("任务已变化，请重新查询后操作")
-	}
-	if len(t.run.Writes) > 0 && t.run.Try > 1 {
-		return scheduleError("先前已完成定时任务变更，本次重试请查询最新状态，不再重复写入")
 	}
 	next := c.copySchedules()
 	var result []byte
@@ -304,10 +300,7 @@ func (p *assistant) manageSchedule(ctx context.Context, t *task, identity toolId
 		}
 		return nil, err
 	}
-	if t.run.Writes == nil {
-		t.run.Writes = map[string]string{}
-	}
-	t.run.Writes[key] = string(result)
+	t.run.Usage.ScheduleWritten = true
 	if a.Action != "delete" {
 		if i < 0 {
 			i = len(next.Schedules) - 1
