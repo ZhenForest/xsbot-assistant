@@ -29,6 +29,8 @@ func keyHint(key string) string {
 }
 
 func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error) {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
 	c, err := p.managementConfig(ctx, "")
 	if err != nil {
 		return sdk.Configuration{}, err
@@ -47,14 +49,9 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 		field(webSearchToolName, "独立网页搜索", "checkbox", "通过 Search 接口查找网页，支持限定网站和日期。"),
 		field(webFetchToolName, "独立网页读取", "checkbox", "通过 Fetch 接口读取指定链接或独立搜索结果的正文。"),
 		field(weatherToolName, "逐日天气", "checkbox", "查询中国大陆城市或区县未来七天内的天气。"),
+		field(scheduleToolName, "定时任务管理", "checkbox", "允许全体群成员和定时任务通过 AI 查看、创建、编辑、启停和删除本群所有任务。"),
 		field("allow_attachments", "允许解析文件附件", "checkbox", "将明确交给机器人的 QQ 文件上传至 Files 服务，部分格式按页计费。"))
-	schedules := listField("schedules", "每日定时任务", "最多 32 项。新任务默认停用，启用后每天按指定时区执行，沿用目标群的人格与工具权限。",
-		field("group", "QQ群号", "text", "启用前需在群聊配置中添加此群。"),
-		field("local_time", "执行时间", "text", "24 小时制，例如 07:00。"),
-		field("enabled", "启用", "checkbox", ""),
-		field("time_zone", "时区", "text", "留空使用 Asia/Shanghai。"),
-		field("prompt", "定时消息", "textarea", "填写助手要执行的指令，例如「查询广州今天的天气」。"),
-		field("id", "任务 ID", "text", "新建时留空，保存后自动分配。已有任务请保留原值。"))
+	schedules := scheduleFields()
 	return sdk.Configuration{
 		Revision: c.Revision, Values: string(val),
 		Fields: []sdk.ConfigurationField{
@@ -80,6 +77,8 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 			field("max_rounds", "压缩前最多历史轮数", "number", fmt.Sprintf("2—%d；定时消息和普通群聊都按轮计数。", maxHistoryRounds)),
 			field("keep_rounds", "压缩保留的近期轮数", "number", "至少 1，且小于最大历史轮数。"),
 			field("summary_tokens", "摘要最大输出 Token", "number", fmt.Sprintf("64—%d；用于历史摘要，可以独立于聊天回复设置。", maxSummaryTokens)),
+			field("min_schedule_minutes", "同一任务最短间隔（分钟）", "number", "0 或 1 表示每分钟可执行，最大 1440。更密集的触发点跳过且不扣次数。"),
+			field("group_schedule_limit", "单群任务上限", "number", "0 表示只限制插件总数 32，停用任务也占用名额。"),
 			field("chat_seconds", "聊天总期限（秒）", "number", "1—900 秒，包含获取附件、上传解析和聊天生成。"),
 			{
 				Key: "tool_memory", Label: "工具记忆", Kind: "panel",
@@ -135,6 +134,25 @@ func (p *assistant) RunConfigurationAction(ctx context.Context, revision, action
 		return "", err
 	}
 	switch action {
+	case "preview_schedule":
+		var row scheduleForm
+		if err := decodeAction(input, &row, configLimit); err != nil {
+			return "", err
+		}
+		p.stateMu.Lock()
+		defer p.stateMu.Unlock()
+		current, err := p.managementConfig(ctx, revision)
+		if err != nil {
+			return "", err
+		}
+		old, _ := current.schedule(row.ID)
+		row.Enabled = true
+		now := p.now().UTC()
+		s, err := p.prepareSchedule(row, old, now)
+		if err != nil {
+			return "", err
+		}
+		return firstNonempty(p.scheduleView(s, now).Preview, "没有剩余执行时间"), nil
 	case "test_connection":
 		if err := decodeAction(input, &struct{}{}, configLimit); err != nil {
 			return "", err
@@ -365,4 +383,50 @@ func (p *assistant) clearMemory(ctx context.Context, revision, group string) (st
 		return "", err
 	}
 	return "已清空群记忆。", nil
+}
+
+// Simple controls use Fields for declarative options. No SDK layout change.
+func scheduleFields() sdk.ConfigurationField {
+	meta := func(kind, key, value string) sdk.ConfigurationField { return field(key, value, kind, "") }
+	option := func(key, label string) sdk.ConfigurationField { return meta("option", key, label) }
+	def := func(value string) sdk.ConfigurationField { return meta("default", "", value) }
+	when := func(types string) sdk.ConfigurationField { return meta("when", "type", types) }
+	role := func(value string) sdk.ConfigurationField { return meta("role", "", value) }
+	input := func(key, label, kind, hint string, attrs ...sdk.ConfigurationField) sdk.ConfigurationField {
+		f := field(key, label, kind, hint)
+		f.Fields = attrs
+		return f
+	}
+	weekdays := []sdk.ConfigurationField{when("weekly")}
+	for i, v := range []string{"一", "二", "三", "四", "五", "六", "日"} {
+		weekdays = append(weekdays, option(fmt.Sprint(i+1), "周"+v))
+	}
+	weekdays = append(weekdays, meta("preset", "1,2,3,4,5", "周一至周五"), meta("preset", "6,7", "周末"))
+	monthly := []sdk.ConfigurationField{when("monthly")}
+	for i := 1; i <= 31; i++ {
+		monthly = append(monthly, option(fmt.Sprint(i), fmt.Sprint(i)))
+	}
+	monthly = append(monthly, option("last", "月底"))
+	return listField("schedules", "定时任务", "最多 32 项。每次触发都调用本群 AI，失败后每隔 30 秒重试，最多 3 次。修改后保存生效。",
+		input("name", "任务名称", "text", "便于在聊天中指明任务，最多 64 字。", role("title")),
+		input("group", "QQ群号", "text", "可选择已配置的群。", meta("source", "groups", "id,note"), role("title")),
+		input("enabled", "启用", "switch", "新任务默认停用。"),
+		input("type", "重复方式", "select", "", def("daily"), role("title"), option("once", "仅一次"), option("daily", "每天"), option("weekly", "每周"), option("monthly", "每月"), option("yearly", "每年"), option("dates", "指定日期"), option("interval", "固定间隔"), option("cron", "自定义 Cron")),
+		input("local_time", "执行时间", "time_list", "单次任务只选一个时间。", when("once,daily,weekly,monthly,yearly,dates"), role("title")),
+		input("every", "间隔", "number", "固定间隔按分钟计算，日、周、月按对应单位计算。", when("interval,daily,weekly,monthly"), def("1"), meta("range", "1", "10000")),
+		input("weekdays", "选择星期", "multiselect", "", weekdays...),
+		input("month_days", "每月日期", "multiselect", "不存在的日期自动跳过。", monthly...),
+		input("annual", "每年日期", "text", "使用 MM-DD，例如 02-29 仅在闰年执行。", when("yearly")),
+		input("dates", "指定日期", "date_list", "单次只选一个日期，最多 64 个。", when("once,dates")),
+		input("expression", "Cron 表达式", "text", "分 时 日 月 周，周日为 0。例如 0 8 * * 1-5。", when("cron"), role("title")),
+		input("start_date", "开始日期", "date", "含当天。固定间隔指定开始日期时从当天零点起算。"),
+		input("end_date", "截止日期", "date", "可选，含当天。"),
+		input("remaining_runs", "剩余次数", "number", "-1 为不限，0 为已用完。一次计划扣一次，重试不扣。", def("-1"), meta("range", "-1", "999999")),
+		input("catch_up_minutes", "重启补发期限（分钟）", "number", "0 跳过。至多 7 天，仅补发最近一次。", meta("range", "0", "10080")),
+		input("time_zone", "时区", "text", "IANA 时区，默认为北京时间。", def("Asia/Shanghai")),
+		input("auto_delete", "到期自动删除", "switch", "取消勾选则到期停用并保留条目。"),
+		input("prompt", "定时消息", "textarea", "填写完整指令，例如「查询广州今天的天气」。", role("wide")),
+		input("summary", "执行状态", "readonly", "", role("subtitle")),
+		input("id", "任务 ID", "readonly", "由插件自动生成。"),
+		input("preview", "未来执行时间", "readonly", "按当前设置预览，最多 5 次。", role("subtitle"), meta("preview", "preview_schedule", "预览执行时间")))
 }

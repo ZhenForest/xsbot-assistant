@@ -47,7 +47,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 				}
 			}
 		}
-		if !slices.Equal(fields, []string{nativeSearch, nativeRead, webSearchToolName, webFetchToolName, weatherToolName}) {
+		if !slices.Equal(fields, []string{nativeSearch, nativeRead, webSearchToolName, webFetchToolName, weatherToolName, scheduleToolName}) {
 			t.Fatalf("tool checkboxes: %v", fields)
 		}
 		var values map[string]any

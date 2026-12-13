@@ -181,6 +181,25 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 		p.finish(t, "canceled", "group_unconfigured")
 		return
 	}
+	if t.run.ScheduleID != "" {
+		if t.run.PlanGeneration != nil && (*t.run.PlanGeneration != m.Generation || permissionRemoved(t.run.PlanTools, g.Tools)) {
+			p.finish(t, "canceled", "retry_context_changed")
+			return
+		}
+		generation := m.Generation
+		t.run.PlanGeneration = &generation
+		t.run.PlanTools = g.Tools
+	}
+	if t.run.Answer != "" {
+		current := make([]memoryPart, 0, len(t.parts))
+		for _, part := range t.parts {
+			current = append(current, memoryPart{Type: "text", Text: part.text})
+		}
+		p.publish(ctx, t, replyParts(t.ref, t.run.Answer), func(confirmed time.Time) error {
+			return p.appendMemory(t.target, m, memoryEntry{ID: t.run.ID, Kind: "chat", User: current, Assistant: t.run.Answer, Confirmed: confirmed}, t.config.ToolMemory)
+		})
+		return
+	}
 	if t.config.ModelKey == "" {
 		p.chatFailure(ctx, t, "model", errors.New("credential_missing"))
 		return
@@ -212,6 +231,16 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 			reply.web = nil
 		}
 	}
+	if t.run.ScheduleID != "" {
+		t.run.Answer = reply.text
+	}
+	for _, v := range t.toolResults {
+		if v.name == scheduleToolName {
+			reply.reasoning = nil
+			reply.web = nil
+			break
+		}
+	}
 	p.publish(ctx, t, replyParts(t.ref, reply.text), func(confirmed time.Time) error {
 		return p.appendMemory(t.target, m, memoryEntry{
 			ID: t.run.ID, Kind: "chat", User: current, Assistant: reply.text, Sources: reply.sources,
@@ -228,6 +257,10 @@ func (p *assistant) chatFailure(ctx context.Context, t *task, phase string, err 
 	t.run.ChatFailure = phase
 	if asciiToken(err.Error(), 64) {
 		t.run.ChatFailure += ":" + err.Error()
+	}
+	if t.run.ScheduleID != "" {
+		p.finishError(t, ctx, phase, err)
+		return
 	}
 	text := "暂时无法完成这次回复。管理员可在插件管理页查看原因。"
 	if phase == "media" {

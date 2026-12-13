@@ -18,7 +18,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.4.0",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.5.0",
 	Description: "群聊、工具调用与定时群消息",
 }
 
@@ -40,6 +40,10 @@ type task struct {
 	epoch            uint64
 	config           *config
 	scheduleRevision string
+	selfChanged      bool
+	selfRevision     string
+	observedPlans    map[string]string
+	enqueued         time.Time
 	cancel           context.CancelFunc
 	toolResults      map[string]savedToolResult
 	webSources       []webSource
@@ -55,6 +59,7 @@ type assistant struct {
 	// spans network or disk I/O. When both are needed, stateMu comes first.
 	mu                sync.Mutex
 	stateMu           sync.Mutex
+	progress          map[string]planProgress // protected by stateMu
 	host              sdk.Host
 	dir               string
 	client            *http.Client
@@ -89,7 +94,8 @@ func newAssistant() *assistant {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxConnsPerHost = 4
 	p := &assistant{
-		now: time.Now, modelSlots: make(chan struct{}, 2), wake: make(chan struct{}, 1),
+		progress: make(map[string]planProgress),
+		now:      time.Now, modelSlots: make(chan struct{}, 2), wake: make(chan struct{}, 1),
 		done: make(chan struct{}), epochs: make(map[string]uint64), gates: make(map[string]*gate),
 		active: make(map[string]*task), busyChats: make(map[string]bool),
 		images:    make(map[imageKey]uploadedImage),
@@ -155,7 +161,10 @@ func (p *assistant) Init(ctx context.Context, h sdk.Host) error {
 		if _, err := groupTarget(group); err != nil {
 			continue
 		}
-		if err := p.recoverLedger(group); err != nil {
+		if err := p.recoverLedger(group, &cfg); err != nil {
+			if slices.ContainsFunc(cfg.Schedules, func(s schedule) bool { return s.Group == group }) {
+				return errors.New("scheduled group ledger invalid")
+			}
 			h.Log("WARN", "run_ledger_invalid chat "+group)
 		}
 	}
@@ -213,10 +222,10 @@ func (p *assistant) Deliver(m sdk.Message) sdk.DeliveryResult {
 		m.BotID.State == sdk.Present && m.BotID.Value == m.Sender.ID {
 		return sdk.DeliveryResult{Reason: "unsupported_message"}
 	}
-	return p.deliver(m, nil)
+	return p.deliver(m, nil, nil)
 }
 
-func (p *assistant) deliver(m sdk.Message, source *schedule) sdk.DeliveryResult {
+func (p *assistant) deliver(m sdk.Message, source *schedule, planned *runRecord) sdk.DeliveryResult {
 	now := p.now().UTC()
 	group := strconv.FormatInt(m.Ref.Target.ID, 10)
 	run := runRecord{Group: group, Origin: "chat", Created: now, Status: "claimed"}
@@ -225,8 +234,7 @@ func (p *assistant) deliver(m sdk.Message, source *schedule) sdk.DeliveryResult 
 	if source == nil {
 		run.ID = stableID("chat:" + conversationKey(m.Ref.Target) + ":" + strconv.FormatInt(m.Ref.ID, 10))
 	} else {
-		run.Origin, run.ScheduleID, run.Slot = "scheduled", source.ID, m.MessageTime.Value.UTC()
-		run.ID = stableID("scheduled:" + source.ID + ":" + run.Slot.Format(time.RFC3339))
+		run = *planned
 		sender = "定时任务 scheduled_task/" + source.ID
 		scheduleRevision = source.Revision
 	}
@@ -258,13 +266,13 @@ func (p *assistant) deliver(m sdk.Message, source *schedule) sdk.DeliveryResult 
 			groupPending++
 		}
 	}
-	if len(p.chatQueue) >= 32 || groupPending >= 4 {
+	if !run.Notice && (len(p.chatQueue) >= 32 || groupPending >= 4) {
 		return sdk.DeliveryResult{Reason: "chat_queue_full"}
 	}
 	p.chatQueue = append(p.chatQueue, &task{
 		run: run, epoch: p.epochs[group], target: m.Ref.Target, ref: m.Ref,
 		senderID: m.Sender.ID, parts: parts, messageAt: messageAt,
-		scheduleRevision: scheduleRevision,
+		scheduleRevision: scheduleRevision, enqueued: now,
 	})
 	p.dispatchLocked()
 	return sdk.DeliveryResult{Accepted: true}
@@ -311,12 +319,22 @@ func (p *assistant) runTask(ctx context.Context, t *task) {
 		p.chatCount--
 		p.dispatchLocked()
 		p.mu.Unlock()
+		if t.run.ScheduleID != "" {
+			select {
+			case p.wake <- struct{}{}:
+			default:
+			}
+		}
 	}()
 	// Check persisted message IDs and record the start before any external call.
 	if !p.startRun(t) {
 		return
 	}
-	if p.now().Sub(t.run.Created) > 5*time.Minute {
+	if t.run.Notice {
+		p.sendFailureNotice(ctx, t)
+		return
+	}
+	if p.now().Sub(t.enqueued) > 5*time.Minute {
 		p.finish(t, "skipped", "queue_expired")
 		return
 	}
@@ -337,7 +355,7 @@ func (p *assistant) startRun(t *task) bool {
 	}
 	cutoff := p.now().Add(-30 * 24 * time.Hour)
 	if slices.ContainsFunc(l.Runs, func(r runRecord) bool {
-		return r.ID == t.run.ID && (r.inFlight() || !r.Created.Before(cutoff))
+		return r.ID == t.run.ID && (r.inFlight() || !r.Created.Before(cutoff)) && !(t.run.ScheduleID != "" && r.Status == "claimed" && t.run.Try == r.Try)
 	}) {
 		return false
 	}
@@ -382,6 +400,9 @@ func (p *assistant) finish(t *task, status, reason string) {
 	p.stateMu.Lock()
 	defer p.stateMu.Unlock()
 	t.run.Status, t.run.Reason, t.run.Ended = status, reason, p.now().UTC()
+	if t.run.ScheduleID != "" && !t.selfChanged && (status == "failed" || status == "send_unavailable" || status == "skipped") && p.checkTask(context.Background(), t) == nil {
+		t.run.deferRetry(p.now())
+	}
 	if err := p.putRun(t.run); err != nil {
 		p.host.Log("WARN", "state_write_failed "+t.run.ID)
 	}
@@ -419,7 +440,12 @@ func (p *assistant) checkTaskLocked(t *task) error {
 	if _, ok := p.config.group(t.run.Group); !ok {
 		return context.Canceled
 	}
-	if t.run.ScheduleID != "" && !p.config.scheduleActive(t.run.ScheduleID, t.scheduleRevision) {
+	if t.selfChanged {
+		row, _ := p.config.schedule(t.run.ScheduleID)
+		if row.Revision != t.selfRevision {
+			return context.Canceled
+		}
+	} else if t.run.ScheduleID != "" && !p.config.scheduleActive(t.run.ScheduleID, t.scheduleRevision) {
 		return context.Canceled
 	}
 	return nil

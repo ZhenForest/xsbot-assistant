@@ -1,6 +1,11 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
@@ -29,24 +34,75 @@ func sessionSlot(date time.Time, clock time.Time, loc *time.Location) time.Time 
 	return first
 }
 
-func latestSlot(now time.Time, s schedule) time.Time {
-	loc, err := time.LoadLocation(s.Zone)
-	if err != nil {
-		return time.Time{}
+// Counts live beside the run record, independently of the 256-run retention
+// window. Pending is reconstructed from the ledger on restart.
+type planProgress struct {
+	Count   int        `json:"triggered"`
+	Slot    time.Time  `json:"slot"`
+	Through time.Time  `json:"through"`
+	Status  string     `json:"status"`
+	Pending *runRecord `json:"-"`
+}
+
+func (stat *planProgress) update(r runRecord) {
+	stat.Status = r.Status
+	stat.Through = later(stat.Through, later(r.Slot, r.Ended))
+	stat.Pending = nil
+	if r.Status == "retry_wait" {
+		stat.Pending = &r
 	}
-	clock, ok := clockTime(s.Time)
+}
+
+func (r *runRecord) deferRetry(now time.Time) {
+	if r.Notice {
+		return
+	}
+	r.Status = "retry_wait"
+	r.RetryAt = now.Add(30 * time.Second).UTC()
+	if r.Try >= 4 {
+		r.Notice = true
+		r.RetryAt = now.UTC()
+		r.Answer = ""
+	}
+}
+
+func (p *assistant) sendFailureNotice(ctx context.Context, t *task) {
+	s, ok := t.config.schedule(t.run.ScheduleID)
 	if !ok {
-		return time.Time{}
+		p.finish(t, "canceled", "notice_canceled")
+		return
 	}
-	local := now.In(loc)
-	date := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
-	for i := 0; i < 2; i++ {
-		slot := sessionSlot(date.AddDate(0, 0, -i), clock, loc)
-		if !slot.IsZero() && !slot.After(now) {
-			return slot
-		}
+	loc, _ := time.LoadLocation(s.Zone)
+	// Keep provider details, raw errors and credentials out of the group.
+	cause := "暂时无法完成任务"
+	switch {
+	case t.run.Reason == "chat_queue_full" || t.run.Reason == "queue_expired":
+		cause = "群聊队列繁忙"
+	case t.run.ChatFailure != "":
+		phase, _, _ := strings.Cut(t.run.ChatFailure, ":")
+		cause = firstNonempty(map[string]string{"model": "模型未能生成答复", "tool": "工具调用失败", "memory": "群记忆读取失败", "summary": "历史摘要失败"}[phase], cause)
+	case t.run.Attempt > 0:
+		cause = "群消息未能发送"
 	}
-	return time.Time{}
+	msg := fmt.Sprintf("定时任务「%s」执行失败，已重试 3 次。%s。计划时间 %s，详情请查看运行记录。", firstNonempty(s.Name, s.ID[:8]), cause, t.run.Slot.In(loc).Format("2006-01-02 15:04 MST"))
+	p.stateMu.Lock()
+	if p.checkTask(ctx, t) != nil {
+		p.stateMu.Unlock()
+		p.finish(t, "canceled", "notice_canceled")
+		return
+	}
+	t.run.Status = "sending"
+	err := p.putRun(t.run)
+	p.stateMu.Unlock()
+	if err != nil {
+		p.host.Log("WARN", "notice_write_failed "+t.run.ID)
+		return
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	result, err := p.host.Send(sendCtx, t.target, []sdk.OutSegment{{Kind: sdk.Text, Text: msg}})
+	cancel()
+	t.run.NoticeResult, _ = sendStatus(t.target, result, err)
+	p.finish(t, "failed", t.run.Reason)
 }
 
 func (p *assistant) scheduler() {
@@ -59,39 +115,9 @@ func (p *assistant) scheduler() {
 	}()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	seen := make(map[string]time.Time)
+	timers := map[string]time.Time{}
 	for {
-		c, err := p.managementConfig(p.ctx, "")
-		if err != nil {
-			return
-		}
-		now := p.now()
-		for id := range seen {
-			if _, ok := c.schedule(id); !ok {
-				delete(seen, id)
-			}
-		}
-		for _, s := range c.Schedules {
-			if !s.Enabled {
-				continue
-			}
-			slot := latestSlot(now, s)
-			if !slot.After(p.started) || !slot.After(s.Since) ||
-				now.Sub(slot) >= time.Minute || !slot.After(seen[s.ID]) {
-				continue
-			}
-			seen[s.ID] = slot
-			target, _ := groupTarget(s.Group)
-			m := sdk.Message{
-				Ref:         sdk.MessageRef{Target: target},
-				MessageTime: sdk.Optional[time.Time]{State: sdk.Present, Value: slot},
-				WasAtBot:    true,
-				Segments:    []sdk.Segment{{Kind: sdk.Text, Text: s.Prompt}},
-			}
-			if result := p.deliver(m, &s); !result.Accepted {
-				p.host.Log("WARN", "scheduled_delivery_rejected "+s.ID+" "+result.Reason)
-			}
-		}
+		p.tick(timers)
 		select {
 		case <-p.ctx.Done():
 			return
@@ -99,4 +125,190 @@ func (p *assistant) scheduler() {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (p *assistant) busySchedule(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, t := range p.active {
+		if t.run.ScheduleID == id {
+			return true
+		}
+	}
+	return slices.ContainsFunc(p.chatQueue, func(t *task) bool { return t.run.ScheduleID == id })
+}
+
+func (c *config) copySchedules() *config {
+	result := *c
+	result.Revision = newID()
+	result.Schedules = slices.Clone(c.Schedules)
+	return &result
+}
+
+func (p *assistant) tick(timers map[string]time.Time) {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	c, err := p.managementConfig(p.ctx, "")
+	if err != nil {
+		return
+	}
+	now := p.now().UTC()
+	key := func(s schedule) string { return s.Revision + ":" + strconv.Itoa(c.PlanMin) }
+	for rev := range timers {
+		if !slices.ContainsFunc(c.Schedules, func(s schedule) bool { return key(s) == rev }) {
+			delete(timers, rev)
+		}
+	}
+	for id, stat := range p.progress {
+		if _, ok := c.schedule(id); !ok && stat.Pending == nil {
+			delete(p.progress, id)
+			continue
+		}
+		if r := stat.Pending; r != nil && !c.scheduleActive(id, r.ScheduleRev) {
+			canceled := *r
+			canceled.Status, canceled.Reason, canceled.Ended = "canceled", "schedule_changed", now
+			canceled.RetryAt = time.Time{}
+			if err := p.putRun(canceled); err != nil {
+				p.host.Log("WARN", "retry_cancel_failed "+id)
+			}
+		}
+	}
+	for i, s := range c.Schedules {
+		if !s.Enabled || p.busySchedule(s.ID) {
+			continue
+		}
+		stat := p.progress[s.ID]
+		if r := stat.Pending; r != nil {
+			if r.ScheduleRev == s.Revision && !r.RetryAt.After(now) {
+				next := *r
+				if !next.Notice {
+					next.Try++
+					next.PreviousUsage = append(slices.Clone(next.PreviousUsage), next.Usage)
+					next.Usage = usage{}
+					next.ChatFailure, next.Reason = "", ""
+				}
+				p.admitSchedule(s, next)
+			}
+			continue
+		}
+		slot, known := timers[key(s)]
+		if !known || now.Sub(slot) >= time.Minute || !slot.After(stat.Through) {
+			slot = p.dueSlot(s, stat, c.PlanMin, now, !known)
+			timers[key(s)] = slot
+		}
+		if slot.IsZero() {
+			changed := c.copySchedules()
+			if s.AutoDelete {
+				changed.Schedules = slices.Delete(changed.Schedules, i, i+1)
+			} else {
+				row := &changed.Schedules[i]
+				row.Enabled, row.Revision, row.Since = false, newID(), now
+			}
+			if err := p.commitConfig(p.ctx, changed); err != nil {
+				p.host.Log("WARN", "schedule_expiry_write_failed "+s.ID)
+			}
+			return // publication wakes the scheduler with a new snapshot
+		}
+		if slot.After(now) {
+			continue
+		}
+		delete(timers, key(s))
+		r := runRecord{ID: stableID("scheduled:" + s.ID + ":" + slot.Format(time.RFC3339)), Origin: "scheduled", Group: s.Group, ScheduleID: s.ID, ScheduleRev: s.Revision, Slot: slot, Created: now, Try: 1}
+		p.admitSchedule(s, r)
+	}
+}
+
+func (p *assistant) dueSlot(s schedule, stat planProgress, minimum int, now time.Time, first bool) time.Time {
+	if s.remaining(stat.Count) == 0 {
+		return time.Time{}
+	}
+	cal, err := s.calendar()
+	if err != nil {
+		return time.Time{}
+	}
+	cutoff := later(s.Since, stat.Through)
+	if minimum > 1 {
+		cutoff = later(cutoff, stat.Slot.Add(time.Duration(minimum)*time.Minute-time.Nanosecond))
+	}
+	// Only the latest missed occurrence can be replayed. Dead time while
+	// running another attempt is covered by Through, including retry waits.
+	if first && s.CatchUp > 0 && s.Since.Before(p.started) && stat.Through.Before(p.started) {
+		floor := later(cutoff, now.Add(-time.Duration(s.CatchUp)*time.Minute-time.Nanosecond))
+		slot := cal.Next(floor)
+		if !slot.IsZero() && !slot.After(now) {
+			lo, hi := slot.Unix(), now.Unix()
+			for lo < hi {
+				mid := (lo + hi + 1) / 2
+				candidate := cal.Next(time.Unix(mid-1, 0))
+				if candidate.IsZero() || candidate.After(now) {
+					hi = mid - 1
+				} else {
+					slot = candidate
+					lo = slot.Unix()
+				}
+			}
+			return slot
+		}
+	}
+	return cal.Next(later(cutoff, later(p.started, now.Add(-time.Minute))))
+}
+
+func (p *assistant) admitSchedule(s schedule, r runRecord) {
+	r.Status = "claimed"
+	r.RetryAt, r.Ended = time.Time{}, time.Time{}
+	if err := p.putRun(r); err != nil {
+		p.host.Log("WARN", "schedule_claim_failed "+s.ID)
+		return
+	}
+	target, _ := groupTarget(s.Group)
+	m := sdk.Message{Ref: sdk.MessageRef{Target: target}, MessageTime: sdk.Optional[time.Time]{State: sdk.Present, Value: r.Slot}, WasAtBot: true, Segments: []sdk.Segment{{Kind: sdk.Text, Text: s.Prompt}}}
+	if result := p.deliver(m, &s, &r); !result.Accepted {
+		r.Reason, r.Ended = result.Reason, p.now().UTC()
+		r.deferRetry(p.now())
+		if err := p.putRun(r); err != nil {
+			p.host.Log("WARN", "retry_write_failed "+s.ID)
+		}
+	}
+}
+
+func (p *assistant) scheduleView(s schedule, now time.Time) scheduleForm {
+	row := s.scheduleForm
+	stat := p.progress[s.ID]
+	row.Remaining = s.remaining(stat.Count)
+	row.Displayed = strconv.Itoa(row.Remaining)
+	left := "不限"
+	if row.Remaining >= 0 {
+		left = strconv.Itoa(row.Remaining)
+	}
+	row.Summary = fmt.Sprintf("已触发 %d 次 · 剩余 %s", stat.Count, left)
+	if stat.Status != "" {
+		labels := map[string]string{"claimed": "排队中", "running": "执行中", "sending": "发送中", "retry_wait": "等待重试", "sent": "已发送", "send_unknown": "发送结果不确定", "failed": "已失败", "canceled": "已取消", "interrupted": "执行中断", "skipped": "已跳过"}
+		row.Summary += " · " + firstNonempty(labels[stat.Status], stat.Status)
+	}
+	if !s.Enabled {
+		row.Preview = "已停用"
+		return row
+	}
+	if r := stat.Pending; r != nil {
+		row.Summary += " · 下次尝试 " + r.RetryAt.In(messageZone).Format(time.RFC3339)
+	}
+	cal, err := s.calendar()
+	if err != nil {
+		return row
+	}
+	var slots []string
+	after := later(now, stat.Through)
+	for i := 0; i < 5 && (row.Remaining < 0 || i < row.Remaining); i++ {
+		if p.config.PlanMin > 1 {
+			after = later(after, stat.Slot.Add(time.Duration(p.config.PlanMin)*time.Minute-time.Nanosecond))
+		}
+		slot := cal.Next(after)
+		if slot.IsZero() {
+			break
+		}
+		slots = append(slots, slot.In(cal.loc).Format(time.RFC3339))
+		after = slot.Add(time.Duration(max(1, p.config.PlanMin))*time.Minute - time.Nanosecond)
+	}
+	row.Preview = strings.Join(slots, "\n")
+	return row
 }

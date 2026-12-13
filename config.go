@@ -46,6 +46,24 @@ type groupSettings struct {
 }
 
 type scheduleForm struct {
+	Name       string `json:"name,omitempty"`
+	Kind       string `json:"type,omitempty"`
+	Every      int    `json:"every,omitempty"`
+	Weekdays   string `json:"weekdays,omitempty"`
+	MonthDays  string `json:"month_days,omitempty"`
+	Annual     string `json:"annual,omitempty"`
+	Dates      string `json:"dates,omitempty"`
+	Start      string `json:"start_date,omitempty"`
+	End        string `json:"end_date,omitempty"`
+	Expression string `json:"expression,omitempty"`
+	Remaining  int    `json:"remaining_runs"`
+	AutoDelete bool   `json:"auto_delete,omitempty"`
+	CatchUp    int    `json:"catch_up_minutes,omitempty"`
+	// Display fields are discarded on submission.
+	Summary   string `json:"summary,omitempty"`
+	Preview   string `json:"preview,omitempty"`
+	Displayed string `json:"displayed,omitempty"`
+
 	ID      string `json:"id"`
 	Enabled bool   `json:"enabled"`
 	Time    string `json:"local_time"`
@@ -55,12 +73,17 @@ type scheduleForm struct {
 }
 
 type schedule struct {
+	Anchor time.Time `json:"anchor,omitzero"`
+	Base   int       `json:"count_base,omitempty"`
+
 	scheduleForm
 	Revision string    `json:"revision"`
 	Since    time.Time `json:"active_since"`
 }
 
 type serviceSettings struct {
+	PlanMin        int                `json:"min_schedule_minutes,omitempty"`
+	PlanLimit      int                `json:"group_schedule_limit,omitempty"`
 	ModelURL       string             `json:"model_url"`
 	ModelKey       string             `json:"model_key"`
 	Model          string             `json:"model"`
@@ -104,6 +127,7 @@ type configForm struct {
 // and the running permission checks keep the same normalized tool names.
 type groupForm struct {
 	groupSettings
+	Schedule     *bool   `json:"manage_schedule,omitempty"`
 	LegacyTools  *string `json:"tools,omitempty"`
 	NativeSearch *bool   `json:"deepseek_web_search,omitempty"`
 	NativeRead   *bool   `json:"deepseek_read_url,omitempty"`
@@ -121,7 +145,7 @@ type managementForm struct {
 
 func (g groupForm) toolFields() map[string]*bool {
 	return map[string]*bool{
-		nativeSearch: g.NativeSearch, nativeRead: g.NativeRead,
+		scheduleToolName: g.Schedule, nativeSearch: g.NativeSearch, nativeRead: g.NativeRead,
 		webSearchToolName: g.Search, webFetchToolName: g.Fetch, weatherToolName: g.Weather,
 	}
 }
@@ -130,8 +154,8 @@ func (f configForm) MarshalJSON() ([]byte, error) {
 	form := managementForm{formFields: formFields(f), Groups: make([]groupForm, len(f.Groups))}
 	for i, group := range f.Groups {
 		row := groupForm{
-			groupSettings: group,
-			NativeSearch:  new(bool), NativeRead: new(bool),
+			groupSettings: group, Schedule: new(bool),
+			NativeSearch: new(bool), NativeRead: new(bool),
 			Search: new(bool), Fetch: new(bool), Weather: new(bool),
 		}
 		fields := row.toolFields()
@@ -210,6 +234,15 @@ func decodeStoredConfig(data []byte) (config, error) {
 	}
 	// Legacy weather plans require a new prompt and explicit authorization.
 	c := stored.config
+	for i := range c.Schedules {
+		s := &c.Schedules[i]
+		if s.Kind == "" {
+			s.Kind = "daily"
+			s.Every = 1
+			s.Remaining = -1
+			s.Anchor = s.Since
+		}
+	}
 	if c.SummaryTokens == 0 {
 		// Configurations written before this setting used the smaller reply budget.
 		c.SummaryTokens = min(c.MaxTokens, 4096)
@@ -307,7 +340,7 @@ func (p *assistant) validateConfig(c *config) error {
 		return errors.New("配置版本、修订或列表无效")
 	}
 	if len(c.Groups) > 100 || len(c.Schedules) > 32 {
-		return errors.New("群聊配置最多 100 个群，每日定时任务最多 32 项")
+		return errors.New("群聊配置最多 100 个群，定时任务最多 32 项")
 	}
 	for _, endpoint := range []struct {
 		label, url string
@@ -386,25 +419,30 @@ func (p *assistant) validateConfig(c *config) error {
 		}
 		groups[g.ID] = true
 	}
+	if c.PlanMin < 0 || c.PlanMin > 1440 || c.PlanLimit < 0 || c.PlanLimit > 32 {
+		return errors.New("最短间隔须为 0–1440 分钟，单群任务上限须为 0–32")
+	}
+	counts := map[string]int{}
 	for i, s := range c.Schedules {
+		counts[s.Group]++
+		if c.PlanLimit > 0 && counts[s.Group] > c.PlanLimit {
+			return fmt.Errorf("群 %s 超出单群定时任务上限", s.Group)
+		}
 		if _, err := groupTarget(s.Group); err != nil {
-			return fmt.Errorf("每日定时任务第 %d 项，%w", i+1, err)
+			return fmt.Errorf("定时任务第 %d 项，%w", i+1, err)
 		}
 		if s.Enabled && !groups[s.Group] {
-			return fmt.Errorf("每日定时任务第 %d 项，启用前请先在群聊配置中添加目标群", i+1)
+			return fmt.Errorf("定时任务第 %d 项，启用前请先在群聊配置中添加目标群", i+1)
 		}
-		if schedules[s.ID] || !opaqueID(s.ID) || !opaqueID(s.Revision) || s.Since.IsZero() {
-			return fmt.Errorf("每日定时任务第 %d 项，任务标识重复或无效", i+1)
+		if schedules[s.ID] || !opaqueID(s.ID) || !opaqueID(s.Revision) || s.Since.IsZero() || s.Anchor.IsZero() {
+			return fmt.Errorf("定时任务第 %d 项，任务标识重复或无效", i+1)
 		}
 		if strings.TrimSpace(s.Prompt) == "" || !utf8.ValidString(s.Prompt) || len(s.Prompt) > 32<<10 {
-			return fmt.Errorf("每日定时任务第 %d 项，请填写不超过 32 KiB 的定时消息", i+1)
+			return fmt.Errorf("定时任务第 %d 项，请填写不超过 32 KiB 的定时消息", i+1)
 		}
 		schedules[s.ID] = true
-		if _, ok := clockTime(s.Time); !ok {
-			return fmt.Errorf("每日定时任务第 %d 项，执行时间请用 24 小时制，例如 07:00", i+1)
-		}
-		if _, err := time.LoadLocation(s.Zone); err != nil || s.Zone == "" || s.Zone == "Local" {
-			return fmt.Errorf("每日定时任务第 %d 项，请填写有效的 IANA 时区，例如 Asia/Shanghai", i+1)
+		if _, err := s.calendar(); err != nil {
+			return fmt.Errorf("定时任务第 %d 项，%w", i+1, err)
 		}
 	}
 	return nil
@@ -431,13 +469,13 @@ func (p *assistant) SaveConfiguration(ctx context.Context, revision, values stri
 		return err
 	}
 	form := configForm{serviceSettings: serviceSettings{
-		MaxRounds: old.MaxRounds, KeepRounds: old.KeepRounds, SummaryTokens: old.SummaryTokens, ToolMemory: old.ToolMemory,
+		PlanMin: old.PlanMin, PlanLimit: old.PlanLimit, MaxRounds: old.MaxRounds, KeepRounds: old.KeepRounds, SummaryTokens: old.SummaryTokens, ToolMemory: old.ToolMemory,
 	}}
 	if err := form.UnmarshalJSON([]byte(values)); err != nil {
 		return err
 	}
 	if form.Schedules == nil && len(old.Schedules) != 0 {
-		return errors.New("缺少每日定时任务列表，请重新读取配置。如需删除全部任务，请提交空列表")
+		return errors.New("缺少定时任务列表，请重新读取配置。如需删除全部任务，请提交空列表")
 	}
 	c := config{serviceSettings: form.serviceSettings, Version: 1, Revision: newID(), Schedules: []schedule{}}
 	c.ModelKey, err = applyKey(c.ModelKey, old.ModelKey, form.ClearModelKey)
@@ -463,21 +501,15 @@ func (p *assistant) SaveConfiguration(ctx context.Context, revision, values stri
 	}
 	now := p.now().UTC()
 	for i, row := range form.Schedules {
-		row.Zone = firstNonempty(row.Zone, "Asia/Shanghai")
-		row.Prompt = strings.TrimSpace(row.Prompt)
 		previous, existed := old.schedule(row.ID)
 		_, groupExists := c.group(row.Group)
 		_, groupExisted := old.group(row.Group)
 		if row.Enabled && !groupExists && existed && previous.Group == row.Group && groupExisted {
 			row.Enabled = false
 		}
-		saved := schedule{scheduleForm: row, Revision: newID(), Since: now}
-		if row.ID == "" {
-			saved.ID = newID()
-		} else if !existed {
-			return fmt.Errorf("每日定时任务第 %d 项，任务 ID 无效，新增时请留空", i+1)
-		} else if previous.scheduleForm == row {
-			saved = previous
+		saved, err := p.prepareSchedule(row, previous, now)
+		if err != nil {
+			return fmt.Errorf("定时任务第 %d 项，%w", i+1, err)
 		}
 		c.Schedules = append(c.Schedules, saved)
 	}
@@ -501,7 +533,7 @@ func (p *assistant) configValues(c *config) ([]byte, error) {
 	f.ModelKey, f.FilesKey, f.SearchKey, f.WeatherKey = "", "", "", ""
 	f.WeatherSources = firstNonempty(f.WeatherSources, defaultWeatherSources)
 	for _, s := range c.Schedules {
-		f.Schedules = append(f.Schedules, s.scheduleForm)
+		f.Schedules = append(f.Schedules, p.scheduleView(s, p.now()))
 	}
 	return json.Marshal(f)
 }

@@ -129,28 +129,38 @@ type usage struct {
 }
 
 type runRecord struct {
-	ID          string    `json:"id"`
-	Origin      string    `json:"origin"`
-	ScheduleID  string    `json:"schedule_id,omitempty"`
-	ConfigRev   string    `json:"config_revision,omitempty"`
-	Group       string    `json:"group"`
-	Slot        time.Time `json:"scheduled_at,omitzero"`
-	Created     time.Time `json:"created_at"`
-	Started     time.Time `json:"started_at,omitzero"`
-	Ended       time.Time `json:"ended_at,omitzero"`
-	Status      string    `json:"status"`
-	Reason      string    `json:"reason,omitempty"`
-	ChatFailure string    `json:"chat_failure,omitempty"`
-	Attempt     int       `json:"attempts"`
-	MessageID   string    `json:"message_id,omitempty"`
-	Confirmed   time.Time `json:"confirmed_at,omitzero"`
-	Memory      string    `json:"memory,omitempty"`
-	Usage       usage     `json:"usage"`
+	PreviousUsage  []usage           `json:"prior_attempt_usage,omitempty"`
+	ScheduleRev    string            `json:"schedule_revision,omitempty"`
+	Try            int               `json:"schedule_attempt,omitempty"`
+	RetryAt        time.Time         `json:"retry_at,omitzero"`
+	Notice         bool              `json:"failure_notice,omitempty"`
+	NoticeResult   string            `json:"notice_result,omitempty"`
+	Answer         string            `json:"pending_answer,omitempty"`
+	PlanTools      string            `json:"plan_tools,omitempty"`
+	PlanGeneration *uint64           `json:"plan_memory_generation,omitempty"`
+	Writes         map[string]string `json:"schedule_writes,omitempty"`
+	ID             string            `json:"id"`
+	Origin         string            `json:"origin"`
+	ScheduleID     string            `json:"schedule_id,omitempty"`
+	ConfigRev      string            `json:"config_revision,omitempty"`
+	Group          string            `json:"group"`
+	Slot           time.Time         `json:"scheduled_at,omitzero"`
+	Created        time.Time         `json:"created_at"`
+	Started        time.Time         `json:"started_at,omitzero"`
+	Ended          time.Time         `json:"ended_at,omitzero"`
+	Status         string            `json:"status"`
+	Reason         string            `json:"reason,omitempty"`
+	ChatFailure    string            `json:"chat_failure,omitempty"`
+	Attempt        int               `json:"attempts"`
+	MessageID      string            `json:"message_id,omitempty"`
+	Confirmed      time.Time         `json:"confirmed_at,omitzero"`
+	Memory         string            `json:"memory,omitempty"`
+	Usage          usage             `json:"usage"`
 }
 
 func (r runRecord) inFlight() bool {
 	switch r.Status {
-	case "claimed", "running", "sending":
+	case "claimed", "running", "sending", "retry_wait":
 		return true
 	default:
 		return r.Memory == "memory_pending"
@@ -158,8 +168,9 @@ func (r runRecord) inFlight() bool {
 }
 
 type ledger struct {
-	Version int         `json:"schema_version"`
-	Runs    []runRecord `json:"runs"`
+	Plans   map[string]planProgress `json:"schedule_progress,omitempty"`
+	Version int                     `json:"schema_version"`
+	Runs    []runRecord             `json:"runs"`
 }
 
 func (p *assistant) ledgerPath(group string) string {
@@ -196,7 +207,7 @@ func (p *assistant) readLedger(group string) (ledger, error) {
 
 func validRunStatus(status string) bool {
 	switch status {
-	case "claimed", "running", "sending", "send_unavailable", "sent", "send_unknown",
+	case "claimed", "running", "sending", "retry_wait", "send_unavailable", "sent", "send_unknown",
 		"skipped", "failed", "canceled", "interrupted":
 		return true
 	default:
@@ -233,6 +244,10 @@ func (p *assistant) putRun(r runRecord) error {
 	if err != nil {
 		return err
 	}
+	if !r.inFlight() {
+		r.Answer = ""
+		r.Writes = nil
+	}
 	index := slices.IndexFunc(l.Runs, func(old runRecord) bool { return old.ID == r.ID })
 	if index < 0 {
 		if !p.addRun(&l, r) {
@@ -241,17 +256,63 @@ func (p *assistant) putRun(r runRecord) error {
 	} else {
 		l.Runs[index] = r
 	}
-	return p.writeLedger(r.Group, l)
+	if r.ScheduleRev == "" {
+		return p.writeLedger(r.Group, l)
+	}
+	if l.Plans == nil {
+		l.Plans = map[string]planProgress{}
+	}
+	for id := range l.Plans {
+		if row, ok := p.config.schedule(id); !ok || row.Group != r.Group {
+			delete(l.Plans, id)
+			if p.progress[id].Pending == nil {
+				delete(p.progress, id)
+			}
+		}
+	}
+	s, ok := p.config.schedule(r.ScheduleID)
+	if !ok || s.Group != r.Group {
+		if err := p.writeLedger(r.Group, l); err != nil {
+			return err
+		}
+		delete(p.progress, r.ScheduleID)
+		return nil
+	}
+	stat := l.Plans[r.ScheduleID]
+	if r.Slot.After(stat.Slot) {
+		stat.Count++
+		stat.Slot = r.Slot
+	}
+	if stat.Slot.Equal(r.Slot) {
+		stat.update(r)
+		l.Plans[r.ScheduleID] = stat
+	}
+	if err := p.writeLedger(r.Group, l); err != nil {
+		return err
+	}
+	p.progress[r.ScheduleID] = stat
+	return nil
 }
 
-func (p *assistant) recoverLedger(group string) error {
+func (p *assistant) recoverLedger(group string, c *config) error {
 	l, err := p.readLedger(group)
 	if err != nil {
 		return err
 	}
 	changed := false
+	for id, stat := range l.Plans {
+		if row, ok := c.schedule(id); ok && row.Group == group {
+			p.progress[id] = stat
+		}
+	}
 	for i := range l.Runs {
 		r := &l.Runs[i]
+		if r.Status == "retry_wait" && c.scheduleActive(r.ScheduleID, r.ScheduleRev) {
+			stat := p.progress[r.ScheduleID]
+			stat.update(*r)
+			p.progress[r.ScheduleID] = stat
+			continue
+		}
 		if !r.inFlight() {
 			continue
 		}
@@ -269,6 +330,14 @@ func (p *assistant) recoverLedger(group string) error {
 		default:
 			r.Status, r.Reason = "interrupted", "process_restarted"
 		}
+		if stat, ok := l.Plans[r.ScheduleID]; ok && stat.Slot.Equal(r.Slot) {
+			stat.update(*r)
+			l.Plans[r.ScheduleID] = stat
+			if row, exists := c.schedule(r.ScheduleID); exists && row.Group == group {
+				p.progress[r.ScheduleID] = stat
+			}
+		}
+		r.Answer, r.Writes = "", nil
 	}
 	if changed {
 		return p.writeLedger(group, l)
