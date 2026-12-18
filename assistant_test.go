@@ -24,11 +24,16 @@ import (
 
 type fakeHost struct {
 	sdk.Host
-	dir   string
-	mu    sync.Mutex
-	sent  [][]sdk.OutSegment
-	send  func(sdk.Target) (sdk.SendResult, error)
-	media func(sdk.Resource) (sdk.MediaHandle, error)
+	dir    string
+	mu     sync.Mutex
+	sent   [][]sdk.OutSegment
+	send   func(sdk.Target) (sdk.SendResult, error)
+	media  func(sdk.Resource) (sdk.MediaHandle, error)
+	render func(context.Context, sdk.RenderRequest) ([]byte, error)
+}
+
+func (h *fakeHost) RenderHTML(ctx context.Context, req sdk.RenderRequest) ([]byte, error) {
+	return h.render(ctx, req)
 }
 
 func (h *fakeHost) DataDir() string  { return h.dir }

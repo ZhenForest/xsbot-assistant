@@ -50,7 +50,8 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 		field(webFetchToolName, "独立网页读取", "checkbox", "通过 Fetch 接口读取指定链接或独立搜索结果的正文。"),
 		field(weatherToolName, "逐日天气", "checkbox", "查询中国大陆城市或区县未来七天内的天气。"),
 		field(scheduleToolName, "定时任务管理", "checkbox", "允许全体群成员和定时任务通过 AI 查看、创建、编辑、启停和删除本群所有任务。"),
-		field("allow_attachments", "允许解析文件附件", "checkbox", "将明确交给机器人的 QQ 文件上传至 Files 服务，部分格式按页计费。"))
+		field("allow_attachments", "允许解析文件附件", "checkbox", "将明确交给机器人的 QQ 文件上传至 Files 服务，部分格式按页计费。"),
+		field("allow_render", "允许图片渲染", "checkbox", "由模型决定是否将整篇回答排成一张图片。支持 Markdown 和数学公式，定时消息沿用本群设置。"))
 	schedules := scheduleFields()
 	return sdk.Configuration{
 		Revision: c.Revision, Values: string(val),

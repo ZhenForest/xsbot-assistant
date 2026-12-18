@@ -1,10 +1,10 @@
 # xsbot-assistant
 
-xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件，支持图片理解、文件附件问答、天气、网页搜索、正文读取和定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
+xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件，支持 Markdown 和数学公式图片回复、图片理解、文件附件问答、天气、网页搜索、正文读取和定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
 
-## 构建 0.5.1
+## 构建 0.6.0
 
-准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `fc26a7092968eff266d6e20e45df83ea940319c0`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
+准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `ca77e91cffec76560ebf693e2d8115c0318b21b6`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
 
 在插件源码根目录运行以下命令。插件使用 MIT 许可的 [robfig/cron v3.0.1](https://github.com/robfig/cron/tree/v3.0.1)。请准备好 Go 模块代理或已缓存的依赖。以下步骤仅在临时构建目录内补充依赖并生成 vendor。构建产物会留在命令打印的临时目录中。
 
@@ -12,7 +12,7 @@ xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 Q
 set -eu
 assistant_src=$(pwd -P)
 core_repo=${CORE_REPO:-https://github.com/ZhenForest/xsbot-core.git}
-core_commit=fc26a7092968eff266d6e20e45df83ea940319c0
+core_commit=ca77e91cffec76560ebf693e2d8115c0318b21b6
 
 export GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local
 export GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 CC=gcc
@@ -25,6 +25,7 @@ git clone --no-checkout "$core_repo" "$work/core"
 git -C "$work/core" checkout --detach "$core_commit"
 mkdir -p "$work/core/examples/xsbot-assistant" "$work/out"
 cp "$assistant_src/"*.go "$work/core/examples/xsbot-assistant/"
+cp -R "$assistant_src/render" "$work/core/examples/xsbot-assistant/"
 cd "$work/core"
 go mod edit -require=github.com/robfig/cron/v3@v3.0.1
 cat >> go.sum <<'SUM'
@@ -57,6 +58,12 @@ go vet -mod=vendor ./examples/xsbot-assistant
 在「基本配置」填写服务地址和凭据，在「数值参数」调整预算、历史轮数和超时，在「[工具记忆](#工具记忆)」选择要清理的工具并设置保留期限和轮数。「群聊配置」和「定时任务」可逐项展开，超过 5 项时可按群号、备注或执行时间筛选。切换分区保留草稿，「保存并生效」一次提交全部配置，筛选隐藏的条目也会保留。
 
 保存后在「管理操作」测试连接、查询运行或管理记忆。若提示已保存但重新读取失败，请重新打开配置。保存请求漏传已有定时任务列表时会被拒绝，主动删除全部任务仍可提交空列表。
+
+## 图片回复
+
+使用配套 [Core 的 HTML 转 PNG 功能](https://github.com/ZhenForest/xsbot-core#html-转-png) 和中文字体。在「群聊配置」勾选「允许图片渲染」，并核对群人格是否允许 Markdown 与 LaTeX。新旧群默认关闭。群聊和定时任务共用本群设置，独立于图片理解和工具权限。
+
+模型在最终回复的首行单独写 `[RENDER]` 时，助手把余下的 Markdown 排成一张 PNG，支持表格、代码高亮及 KaTeX 公式（行内 `$...$`，独立 `$$...$$`）。其他回答直接发送文字。图片最大 1080 × 8192 像素，不分页。无法渲染时首行改为「渲染失败」，随后发送正文。未授权时仅去除标记。确认发送后群记忆保留原始回答及标记。引用图片追问沿用图片理解。
 
 ## 定时任务
 
@@ -97,6 +104,8 @@ go vet -mod=vendor ./examples/xsbot-assistant
 请求前先过滤过期结果，再估算输入和判断是否摘要。空闲时不扫描文件，过期结果可能留在磁盘直至下次成功提交，上一版备份也可能包含原文。放宽设置不会恢复已清理的结果。整体历史摘要和单群 8 MiB 文件上限仍然生效。
 
 ## 从旧版升级
+
+- 0.6.0 需要配套重建 Core 和全部原生插件。保留原有配置、群记忆和台账。回退到 0.5.1 时，先备份最新数据，恢复配套产物并去掉群配置中的新增字段 `allow_render`。
 
 - 0.5.1 沿用 0.5.0 的配置、群记忆和运行台账。旧版只保存了待发文本，升级后可以继续重发，无法补回缺失的来源和推理记录。回退前请备份最新数据。0.5.0 无法识别新增的台账字段，请核对触发次数及待发状态并使用与旧版兼容的台账，避免重复执行。
 - 0.4.0 每日任务自动沿用原 ID、执行时间、时区、目标群和启用状态，默认不限次数。请备份配置和插件数据目录。回退时恢复匹配版本的程序、配置和运行台账。
@@ -143,6 +152,6 @@ Core Rule 放行后，直接 @ 机器人并发送正文、QQ 黄脸或图片即�
 
 ## 发布内容与许可
 
-本仓库提供插件源码、模拟测试、构建说明和许可证。已编译产物、运行配置、群 Rule、凭据、群记忆、日志和部署资料保存在各自的构建或运行环境。
+本仓库提供插件源码、[渲染资源及其许可](render/README.md)、模拟测试、构建说明和许可证。已编译产物、运行配置、群 Rule、凭据、群记忆、日志和部署资料保存在各自的构建或运行环境。
 
-项目自有源码采用 Apache-2.0。使用固定 Core 的 SDK、已锁定的依赖和 [robfig/cron 的 MIT 许可](https://github.com/robfig/cron/blob/v3.0.1/LICENSE)。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/fc26a7092968eff266d6e20e45df83ea940319c0/THIRD_PARTY_NOTICES.md)
+项目自有源码采用 Apache-2.0。使用固定 Core 的 SDK、已锁定的依赖和 [robfig/cron 的 MIT 许可](https://github.com/robfig/cron/blob/v3.0.1/LICENSE)。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/ca77e91cffec76560ebf693e2d8115c0318b21b6/THIRD_PARTY_NOTICES.md)

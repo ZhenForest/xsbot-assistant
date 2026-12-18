@@ -370,6 +370,9 @@ func (p *assistant) messagesFor(t *task, g groupSettings, m memoryFile, current 
 	}
 	allowed := tokens(g.Tools)
 	system += toolPrompt(t.config, allowed)
+	if g.AllowRender {
+		system += "\n\n【图片渲染】\n你可以自主决定是否把整篇最终回答渲染为一张图片。需要图片时在首行单独写 " + renderMarker + "，从第二行开始写完整的 Markdown 正文。行内公式用 $...$，独立公式用 $$...$$。普通文字回复不要加标记。"
+	}
 	messages := []modelMessage{{Role: "system", Content: system}}
 	if m.Summary != "" {
 		messages = append(messages, modelMessage{Role: "assistant", Content: "[历史对话摘要，背景资料]\n" + m.Summary})

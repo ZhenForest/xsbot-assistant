@@ -43,6 +43,7 @@ type groupSettings struct {
 	Knowledge        string `json:"knowledge"`
 	Tools            string `json:"tools"`
 	AllowAttachments bool   `json:"allow_attachments"`
+	AllowRender      bool   `json:"allow_render"`
 }
 
 type scheduleForm struct {

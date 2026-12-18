@@ -7,3 +7,6 @@ original license and attribution notices are retained in xsbot-core.
 
 Scheduling also uses github.com/robfig/cron/v3 v3.0.1 (MIT).
 Copyright (C) 2012 Rob Figueiredo. See https://github.com/robfig/cron/blob/v3.0.1/LICENSE
+
+Bundled markdown-it, KaTeX and fonts, @vscode/markdown-it-katex and highlight.js
+retain their respective licenses. See render/README.md and render/licenses/.

@@ -42,7 +42,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 				if item.Key == "tools" {
 					t.Fatal("manual tool entry still exposed")
 				}
-				if item.Kind == "checkbox" && item.Key != "allow_attachments" {
+				if item.Kind == "checkbox" && item.Key != "allow_attachments" && item.Key != "allow_render" {
 					fields = append(fields, item.Key)
 				}
 			}
@@ -72,11 +72,16 @@ func TestGroupToolCheckboxes(t *testing.T) {
 		t.Fatalf("bad preselection: %v", rows)
 	}
 	first[nativeSearch] = true
+	if first["allow_render"] != false {
+		t.Fatal("image rendering must be opt-in")
+	}
+	first["allow_render"] = true
 	first[webFetchToolName] = false
 	if err := save(rev, values); err != nil {
 		t.Fatal(err)
 	}
 	before := legacy.Groups[0]
+	before.AllowRender = true
 	before.Tools = "deepseek_web_search,get_weather"
 	stored, err := os.ReadFile(path)
 	if err != nil {
@@ -90,7 +95,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	p = pluginForTest(t, h, nil, nil)
 	rev, values, rows = read()
 	first = rows[0].(map[string]any)
-	if first[nativeSearch] != true || first[webFetchToolName] != false {
+	if first[nativeSearch] != true || first[webFetchToolName] != false || first["allow_render"] != true {
 		t.Fatalf("lost selection: %v", first)
 	}
 	delete(first, nativeSearch)

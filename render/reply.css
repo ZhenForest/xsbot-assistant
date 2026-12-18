@@ -1,0 +1,20 @@
+* { box-sizing: border-box }
+body { margin: 0; background: white; color: #20252c; font: 17px/1.65 "Microsoft YaHei", "Noto Sans CJK SC", sans-serif }
+main { padding: 24px; overflow-wrap: anywhere }
+main > :first-child { margin-top: 0 }
+main > :last-child { margin-bottom: 0 }
+h1,h2,h3 { margin: 20px 0 10px; line-height: 1.35; font-size: 24px }
+h2 { font-size: 20px }
+h3 { font-size: 18px }
+p, pre, blockquote, table { margin: 12px 0 }
+p { text-wrap: pretty }
+table { width: 100%; border-collapse: collapse; font-size: 16px }
+td, th { border: 1px solid #d9dce0; padding: 6px 10px }
+th, pre { background: #f5f6f8 }
+blockquote { color: #515963; padding: 0 12px; border-left: 3px solid #cbd1d8 }
+blockquote p { margin: 0 }
+code { font: 15px/1.55 Consolas, monospace }
+pre { margin-top: 10px; white-space: pre-wrap; padding: 12px 14px; border-radius: 5px }
+.katex { font-size: 1.12em }
+.katex-display { margin: 16px 0 }
+.katex-block { margin: 0 }

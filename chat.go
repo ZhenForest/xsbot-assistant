@@ -203,7 +203,8 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 			t.run.LegacyAnswer = ""
 		}
 	}
-	p.publish(ctx, t, replyParts(t.ref, reply.Entry.Assistant), func(confirmed time.Time) error {
+	part := p.answerPart(ctx, t, g, reply.Entry.Assistant)
+	p.publish(ctx, t, replyParts(t.ref, part), func(confirmed time.Time) error {
 		entry := reply.Entry
 		entry.Confirmed = confirmed
 		return p.appendMemory(t.target, reply.history(m), entry, t.config.ToolMemory)
@@ -275,14 +276,14 @@ func (p *assistant) chatFailure(ctx context.Context, t *task, phase string, err 
 	} else if phase == "attachment" {
 		text = attachmentFailureText(err)
 	}
-	p.publish(ctx, t, replyParts(t.ref, text), nil)
+	p.publish(ctx, t, replyParts(t.ref, sdk.OutSegment{Kind: sdk.Text, Text: text}), nil)
 }
 
-func replyParts(ref sdk.MessageRef, text string) []sdk.OutSegment {
+func replyParts(ref sdk.MessageRef, part sdk.OutSegment) []sdk.OutSegment {
 	if ref.ID == 0 {
-		return []sdk.OutSegment{{Kind: sdk.Text, Text: text}}
+		return []sdk.OutSegment{part}
 	}
-	return []sdk.OutSegment{{Kind: sdk.Reply, Ref: &ref}, {Kind: sdk.Text, Text: text}}
+	return []sdk.OutSegment{{Kind: sdk.Reply, Ref: &ref}, part}
 }
 
 type chatAnswer struct {
