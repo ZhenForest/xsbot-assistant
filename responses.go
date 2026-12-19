@@ -88,9 +88,6 @@ func (p *assistant) completeResponses(ctx context.Context, t *task, msgs []model
 		req["tools"] = declarations
 		req["include"] = []string{"reasoning.encrypted_content"}
 	}
-	if hosted {
-		req["max_tool_calls"] = 6
-	}
 	data, err := json.Marshal(req)
 	if err != nil {
 		return modelReply{}, errors.New("request_invalid")

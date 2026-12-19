@@ -107,6 +107,9 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 				t.Errorf("missing %s in %s", want, body)
 			}
 		}
+		if strings.Contains(body, `"max_tool_calls"`) {
+			t.Error("relay rejects max_tool_calls on web search requests")
+		}
 		if strings.Contains(body, "web_fetch") || strings.Contains(body, "reasoning_content") {
 			t.Error("wrong format", body)
 		}
