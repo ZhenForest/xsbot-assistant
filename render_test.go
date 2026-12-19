@@ -58,8 +58,8 @@ func TestRenderAnswer(t *testing.T) {
 				return modelText(tc.answer), nil
 			})
 			configureTest(t, p, func(f *configForm) {
-				f.ModelKey = "mock"
-				f.Vision = false
+				f.Models[0].ModelKey = "mock"
+				f.Models[0].Vision = false
 				f.Groups = []groupSettings{{ID: "103", AllowRender: tc.enabled}}
 			})
 			msg := groupMessage(21, "question")
@@ -102,7 +102,7 @@ func TestScheduledRender(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir(), render: func(context.Context, sdk.RenderRequest) ([]byte, error) { return []byte("pic"), nil }}
 	p := pluginForTest(t, h, func() time.Time { return time.Unix(0, now.Load()).UTC() }, func(*http.Request) (*http.Response, error) { return modelText("[RENDER]\n# 早安"), nil })
 	c := configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "mock"
+		f.Models[0].ModelKey = "mock"
 		f.Groups = []groupSettings{{ID: "103", AllowRender: true}}
 		f.Schedules = []scheduleForm{{Enabled: true, Time: "08:05", Group: "103", Prompt: "早安"}}
 	})
@@ -126,7 +126,7 @@ func TestRevokeRenderDuringCapture(t *testing.T) {
 	}}
 	p := pluginForTest(t, h, nil, func(*http.Request) (*http.Response, error) { return modelText("[RENDER]\nprivate"), nil })
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "mock"
+		f.Models[0].ModelKey = "mock"
 		f.Groups = []groupSettings{{ID: "103", AllowRender: true}}
 	})
 	deliverTest(t, p, groupMessage(22, "question"))

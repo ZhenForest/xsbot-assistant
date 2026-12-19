@@ -182,6 +182,10 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 		return
 	}
 	if t.run.ScheduleID != "" {
+		if t.run.PlanProfile != "" && t.run.PlanProfile != t.config.historyProvider() {
+			p.finish(t, "canceled", "retry_profile_changed")
+			return
+		}
 		if t.run.PlanGeneration != nil && (*t.run.PlanGeneration != m.Generation || permissionRemoved(t.run.PlanTools, g.Tools)) {
 			p.finish(t, "canceled", "retry_context_changed")
 			return
@@ -189,6 +193,7 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 		generation := m.Generation
 		t.run.PlanGeneration = &generation
 		t.run.PlanTools = g.Tools
+		t.run.PlanProfile = t.config.historyProvider()
 	}
 	reply := t.run.Pending
 	if reply == nil {
@@ -212,6 +217,9 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 }
 
 func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, m memoryFile) (*pendingReply, string, error) {
+	if t.config.NeedsReview {
+		return nil, "model", errors.New("profile_review_required")
+	}
 	if t.config.ModelKey == "" && t.run.LegacyAnswer == "" {
 		return nil, "model", errors.New("credential_missing")
 	}
@@ -231,7 +239,7 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 		return nil, "summary", err
 	}
 	messages := p.messagesFor(t, g, history, current)
-	tools := p.modelTools(g.Tools)
+	tools := p.modelTools(t.config, g.Tools)
 	reply, phase, err := p.chatResponse(ctx, t, messages, tools)
 	if err != nil {
 		return nil, phase, err
@@ -239,21 +247,20 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 	// Preserve the question, attachment label and visible reply. The file
 	// reference and document-derived tool/analysis context are task-local.
 	for i, part := range current {
+		current[i].Payload = ""
 		if part.Type == "attachment" || part.Type == "attachment_image" {
 			current[i] = memoryPart{Type: "text", Text: part.Text}
 			reply.reasoning = nil
-			reply.web = nil
 		}
 	}
 	for _, v := range t.toolResults {
 		if v.name == scheduleToolName {
 			reply.reasoning = nil
-			reply.web = nil
 			break
 		}
 	}
 	entry.Assistant, entry.Sources = reply.text, reply.sources
-	entry.Reasoning, entry.Web = reply.reasoning, reply.web
+	entry.Reasoning = reply.reasoning
 	return newPendingReply(entry, m, history), "", nil
 }
 
@@ -289,15 +296,11 @@ func replyParts(ref sdk.MessageRef, part sdk.OutSegment) []sdk.OutSegment {
 type chatAnswer struct {
 	text, sources string
 	reasoning     *rememberedReasoning
-	web           *webHistory
 }
 
 func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelMessage, tools []modelTool) (chatAnswer, string, error) {
-	var reasoning *rememberedReasoning
-	if t.config.Protocol == "deepseek" && (t.config.Thinking || hasNativeWeb(tools)) {
-		reasoning = &rememberedReasoning{Provider: t.config.historyProvider()}
-	}
-	var weatherLinks, readLinks []string
+	reasoning := &rememberedReasoning{Provider: t.config.historyProvider()}
+	var weatherLinks, readLinks, citations []string
 	usedWeb := false
 	for t.run.Usage.Model < 4 {
 		if !fitsInput(messages, t.config.InputBudget) {
@@ -310,28 +313,27 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 			}
 			return chatAnswer{}, "model", err
 		}
+		for _, link := range reply.Links {
+			citations = appendReplySource(citations, link)
+		}
 		if text, ok := finalText(reply, 64<<10); ok {
-			var web *webHistory
-			if reasoning != nil {
+			if t.config.reasoningProvider() != "" {
 				reasoning.Final = reply.Reasoning
-				if len(reply.ServerCalls) != 0 || slices.ContainsFunc(reasoning.Steps, func(s reasoningStep) bool { return s.ServerCalls != "" }) {
-					web = &webHistory{rememberedReasoning: *reasoning, Content: *reply.Text, ServerCalls: string(reply.ServerCalls)}
-					reasoning = nil
-				} else if !t.config.Thinking || reasoning.Final == nil && len(reasoning.Steps) == 0 {
-					reasoning = nil
-				}
+			}
+			if reasoning.Final == nil && len(reasoning.Steps) == 0 {
+				reasoning = nil
 			}
 			var links []string
-			if usedWeb || len(reply.Citations) != 0 {
-				text, links = webReply(*reply.Text, t.webSources, readLinks, reply.Citations)
+			if usedWeb {
+				text, links = webReply(*reply.Text, t.webSources, readLinks)
 				if text == "" || len(text) > 64<<10 {
 					return chatAnswer{}, "model", errors.New("invalid_output")
 				}
 			}
-			for _, link := range weatherLinks {
+			for _, link := range append(citations, weatherLinks...) {
 				links = appendReplySource(links, link)
 			}
-			return chatAnswer{text: text, sources: strings.Join(links, "\n"), reasoning: reasoning, web: web}, "", nil
+			return chatAnswer{text: text, sources: strings.Join(links, "\n"), reasoning: reasoning}, "", nil
 		}
 		if reply.Finish != "tool_calls" || len(reply.Calls) == 0 || len(tools) == 0 {
 			return chatAnswer{}, "model", errors.New("invalid_output")
@@ -341,26 +343,28 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 		}
 		ids := map[string]bool{}
 		for _, call := range reply.Calls {
-			if call.Type != "function" || ids[call.ID] || nativeWebTool(call.Function.Name) {
+			declared := slices.ContainsFunc(tools, func(t modelTool) bool {
+				return t.Function != nil && t.Function.Name == call.Function.Name
+			})
+			if !declared || call.Type != "function" || ids[call.ID] || !validToolCallID(call.ID) {
 				return chatAnswer{}, "tool", errors.New("invalid_tool_call")
 			}
 			ids[call.ID] = true
 		}
-		step := reasoningStep{Text: reply.Text, Calls: reply.Calls, ServerCalls: string(reply.ServerCalls)}
-		if reasoning != nil {
-			step.Reasoning = reply.Reasoning
-			step.Results = make([]string, 0, len(reply.Calls))
+		step := reasoningStep{Calls: reply.Calls}
+		if t.config.reasoningProvider() != "" {
+			step.Text, step.Reasoning = reply.Text, reply.Reasoning
 		}
-		messages = append(messages, step.assistantMessage())
+		msg := step.assistantMessage()
+		msg.Items = reply.Items
+		messages = append(messages, msg)
 		for _, call := range reply.Calls {
 			result, err := p.invokeTool(ctx, t, call.ID, call.Function.Name, call.Function.Args)
 			if err != nil {
 				return chatAnswer{}, "tool", err
 			}
 			messages = append(messages, modelMessage{Role: "tool", CallID: call.ID, Content: result})
-			if reasoning != nil {
-				step.Results = append(step.Results, result)
-			}
+			step.Results = append(step.Results, result)
 			switch call.Function.Name {
 			case webSearchToolName, webFetchToolName:
 				usedWeb = true
@@ -379,9 +383,7 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 				}
 			}
 		}
-		if reasoning != nil {
-			reasoning.Steps = append(reasoning.Steps, step)
-		}
+		reasoning.Steps = append(reasoning.Steps, step)
 	}
 	return chatAnswer{}, "model", errors.New("generation_budget_exhausted")
 }

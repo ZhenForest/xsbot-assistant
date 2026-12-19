@@ -89,7 +89,7 @@ func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 		}
 	})
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey, f.WeatherKey = "simulated-model", "secret-weather-key"
+		f.Models[0].ModelKey, f.WeatherKey = "simulated-model", "secret-weather-key"
 		f.Groups = []groupSettings{{ID: "103", Persona: persona, Tools: "web_search,get_weather"}}
 	})
 	cfg, err := p.Configuration(context.Background())
@@ -262,7 +262,7 @@ func TestDailyWeatherUsesEachDateAndOriginalMessageTime(t *testing.T) {
 		}
 	})
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103", Tools: "get_weather"}}
 	})
 	message := groupMessage(63, "南京鼓楼明天和后天的天气分别怎么样？")

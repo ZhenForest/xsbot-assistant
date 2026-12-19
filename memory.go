@@ -18,9 +18,11 @@ import (
 const memorySummaryLimit = 256 << 10
 
 type memoryPart struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
-	Mark string `json:"image_mark,omitempty"`
+	Payload  string `json:"-"`
+	Filename string `json:"-"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Mark     string `json:"image_mark,omitempty"`
 }
 
 type memoryEntry struct {
@@ -57,16 +59,16 @@ type reasoningStep struct {
 }
 
 func (s reasoningStep) assistantMessage() modelMessage {
-	return modelMessage{Role: "assistant", Content: s.Text, Reasoning: s.Reasoning, Calls: s.Calls, ServerCalls: json.RawMessage(s.ServerCalls)}
+	return modelMessage{Role: "assistant", Content: s.Text, Reasoning: s.Reasoning, Calls: s.Calls}
 }
 
-func (r *rememberedReasoning) valid(allowed []string) bool {
-	if !opaqueID(r.Provider) || len(r.Steps) > 3 || (allowed == nil && r.Final == nil && len(r.Steps) == 0) {
+func (r *rememberedReasoning) valid(legacy bool) bool {
+	if !opaqueID(r.Provider) || len(r.Steps) > 3 || (!legacy && r.Final == nil && len(r.Steps) == 0) {
 		return false
 	}
 	for _, step := range r.Steps {
 		if len(step.Calls) == 0 || len(step.Calls) > 3 || len(step.Calls) != len(step.Results) ||
-			!inspectServerCalls(json.RawMessage(step.ServerCalls), allowed, nil) {
+			step.ServerCalls != "" && (!legacy || !json.Valid([]byte(step.ServerCalls))) {
 			return false
 		}
 		ids := make(map[string]bool, len(step.Calls))
@@ -82,28 +84,7 @@ func (r *rememberedReasoning) valid(allowed []string) bool {
 }
 
 func (w *webHistory) valid() bool {
-	allowed := []string{nativeSearch, nativeRead}
-	return len(w.Content) <= 64<<10 && strings.TrimSpace(w.Content) != "" &&
-		w.rememberedReasoning.valid(allowed) && inspectServerCalls(json.RawMessage(w.ServerCalls), allowed, nil) &&
-		(w.ServerCalls != "" || slices.ContainsFunc(w.Steps, func(s reasoningStep) bool { return s.ServerCalls != "" }))
-}
-
-func (w *webHistory) canReplay(c serviceSettings, allowed []string) bool {
-	if !slices.ContainsFunc(allowed, nativeWebTool) || c.Protocol != "deepseek" || c.historyProvider() != w.Provider ||
-		!inspectServerCalls(json.RawMessage(w.ServerCalls), allowed, nil) {
-		return false
-	}
-	for _, step := range w.Steps {
-		if !inspectServerCalls(json.RawMessage(step.ServerCalls), allowed, nil) {
-			return false
-		}
-		for _, call := range step.Calls {
-			if !slices.Contains(allowed, call.Function.Name) {
-				return false
-			}
-		}
-	}
-	return true
+	return len(w.Content) <= 64<<10 && strings.TrimSpace(w.Content) != "" && w.rememberedReasoning.valid(true) && (w.ServerCalls == "" || json.Valid([]byte(w.ServerCalls)))
 }
 
 type memoryFile struct {
@@ -141,7 +122,7 @@ func validMemory(m memoryFile) bool {
 				return false
 			}
 		case "chat":
-			if len(e.User) == 0 || len(e.User) > 540 || e.Reasoning != nil && !e.Reasoning.valid(nil) ||
+			if len(e.User) == 0 || len(e.User) > 540 || e.Reasoning != nil && !e.Reasoning.valid(false) ||
 				e.Web != nil && (e.Reasoning != nil || !e.Web.valid()) {
 				return false
 			}
@@ -378,6 +359,9 @@ func (p *assistant) messagesFor(t *task, g groupSettings, m memoryFile, current 
 		messages = append(messages, modelMessage{Role: "assistant", Content: "[历史对话摘要，背景资料]\n" + m.Summary})
 	}
 	provider := ""
+	if t.config.Protocol == "responses" {
+		allowed = slices.DeleteFunc(allowed, func(n string) bool { return n == webFetchToolName })
+	}
 	if len(allowed) != 0 {
 		provider = t.config.reasoningProvider()
 	}
@@ -388,30 +372,42 @@ func (p *assistant) messagesFor(t *task, g groupSettings, m memoryFile, current 
 			continue
 		}
 		messages = append(messages, modelMessage{Role: "user", Content: p.modelContent(t, e.User, false)})
-		var trace *rememberedReasoning
-		final := modelMessage{Role: "assistant", Content: e.Assistant}
-		if e.Web != nil && e.Web.canReplay(t.config.serviceSettings, allowed) {
-			trace = &e.Web.rememberedReasoning
-			final.Content = e.Web.Content
-			final.ServerCalls = json.RawMessage(e.Web.ServerCalls)
-		} else if e.Reasoning != nil && e.Reasoning.Provider == provider {
-			trace = e.Reasoning
-		}
-		if trace != nil {
+		trace := e.Reasoning
+		if trace != nil && len(allowed) > 0 && len(current) > 0 {
+			private := trace.Provider == provider && provider != ""
 			for _, step := range trace.Steps {
-				if !t.config.Thinking {
-					step.Reasoning = nil
+				for _, call := range step.Calls {
+					if !slices.Contains(allowed, call.Function.Name) || call.Function.Name == scheduleToolName {
+						private = false
+					}
 				}
-				messages = append(messages, step.assistantMessage())
+			}
+			for _, step := range trace.Steps {
+				// Only replay complete, still-authorized read-only calls. Never move private model state between profiles.
+				var calls []toolCall
+				var results []modelMessage
 				for i, call := range step.Calls {
-					messages = append(messages, modelMessage{Role: "tool", CallID: call.ID, Content: step.Results[i]})
+					name := call.Function.Name
+					if !slices.Contains(allowed, name) || name == scheduleToolName {
+						continue
+					}
+					calls = append(calls, call)
+					results = append(results, modelMessage{Role: "tool", CallID: call.ID, Content: step.Results[i]})
 				}
+				if len(calls) == 0 {
+					continue
+				}
+				msg := modelMessage{Role: "assistant", Calls: calls}
+				if private {
+					msg = step.assistantMessage()
+				}
+				messages = append(messages, msg)
+				messages = append(messages, results...)
 			}
-			if t.config.Thinking {
-				final.Reasoning = trace.Final
+			if private {
+				messages = append(messages, modelMessage{Role: "assistant", Content: e.Assistant, Reasoning: trace.Final})
+				continue
 			}
-			messages = append(messages, final)
-			continue
 		}
 		answer := e.Assistant
 		if e.Sources != "" && len(current) != 0 {
@@ -422,13 +418,19 @@ func (p *assistant) messagesFor(t *task, g groupSettings, m memoryFile, current 
 	if len(current) > 0 {
 		messages = append(messages, modelMessage{Role: "user", Content: p.modelContent(t, current, true)})
 	}
+	if t.config.Protocol == "responses" {
+		boundHistoryMedia(messages, len(current) > 0)
+	}
 	return messages
 }
 
 func inputSize(messages []modelMessage) (int, int) {
 	units, images := 0, 0
 	for _, msg := range messages {
-		units += 8 + len(msg.CallID) + utf8.RuneCount(msg.ServerCalls)
+		units += 8 + len(msg.CallID)
+		for _, item := range msg.Items {
+			units += utf8.RuneCount(item)
+		}
 		if msg.Reasoning != nil {
 			units += utf8.RuneCountInString(*msg.Reasoning)
 		}
@@ -447,7 +449,7 @@ func inputSize(messages []modelMessage) (int, int) {
 				if part.Type == "file" {
 					if part.Document {
 						// The provider expands the document after receiving the request.
-						units += 8 + len(part.File)
+						units += 8 + len(part.Filename)
 					} else {
 						units += 4096
 						images++

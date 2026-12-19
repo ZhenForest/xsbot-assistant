@@ -37,6 +37,7 @@ func defaultToolMemory() toolMemorySettings {
 }
 
 type groupSettings struct {
+	Profile          string `json:"profile,omitempty"`
 	ID               string `json:"id"`
 	Note             string `json:"note"`
 	Persona          string `json:"persona"`
@@ -82,20 +83,29 @@ type schedule struct {
 	Since    time.Time `json:"active_since"`
 }
 
+type modelProfile struct {
+	NeedsReview    bool   `json:"needs_review,omitempty"`
+	Name           string `json:"name"`
+	ModelURL       string `json:"model_url"`
+	ModelKey       string `json:"model_key"`
+	Model          string `json:"model"`
+	Protocol       string `json:"model_protocol"`
+	Thinking       bool   `json:"thinking"`
+	Effort         string `json:"reasoning_effort"`
+	FilesURL       string `json:"files_url"`
+	FilesKey       string `json:"files_key"`
+	Vision         bool   `json:"vision"`
+	SearchURL      string `json:"search_url"`
+	SearchKey      string `json:"search_key"`
+	ClearModelKey  bool   `json:"clear_model_key,omitempty"`
+	ClearFilesKey  bool   `json:"clear_files_key,omitempty"`
+	ClearSearchKey bool   `json:"clear_search_key,omitempty"`
+}
+
 type serviceSettings struct {
 	PlanMin        int                `json:"min_schedule_minutes,omitempty"`
 	PlanLimit      int                `json:"group_schedule_limit,omitempty"`
-	ModelURL       string             `json:"model_url"`
-	ModelKey       string             `json:"model_key"`
-	Model          string             `json:"model"`
-	Protocol       string             `json:"model_protocol"`
-	Thinking       bool               `json:"thinking"`
-	Effort         string             `json:"reasoning_effort"`
-	FilesURL       string             `json:"files_url"`
-	FilesKey       string             `json:"files_key"`
-	Vision         bool               `json:"vision"`
-	SearchURL      string             `json:"search_url"`
-	SearchKey      string             `json:"search_key"`
+	Models         []modelProfile     `json:"models"`
 	WeatherSources string             `json:"weather_sources,omitempty"`
 	WeatherKey     string             `json:"weather_uapi_key,omitempty"`
 	InputBudget    int                `json:"input_budget"`
@@ -109,6 +119,8 @@ type serviceSettings struct {
 }
 
 type config struct {
+	// Resolved only for a group task or connection test. Never persist a task snapshot.
+	modelProfile `json:"-"`
 	serviceSettings
 	Version   int        `json:"schema_version"`
 	Revision  string     `json:"revision"`
@@ -118,9 +130,6 @@ type config struct {
 type configForm struct {
 	serviceSettings
 	Schedules       []scheduleForm `json:"schedules"`
-	ClearModelKey   bool           `json:"clear_model_key"`
-	ClearFilesKey   bool           `json:"clear_files_key"`
-	ClearSearchKey  bool           `json:"clear_search_key"`
 	ClearWeatherKey bool           `json:"clear_weather_uapi_key"`
 }
 
@@ -128,13 +137,11 @@ type configForm struct {
 // and the running permission checks keep the same normalized tool names.
 type groupForm struct {
 	groupSettings
-	Schedule     *bool   `json:"manage_schedule,omitempty"`
-	LegacyTools  *string `json:"tools,omitempty"`
-	NativeSearch *bool   `json:"deepseek_web_search,omitempty"`
-	NativeRead   *bool   `json:"deepseek_read_url,omitempty"`
-	Search       *bool   `json:"web_search,omitempty"`
-	Fetch        *bool   `json:"web_fetch,omitempty"`
-	Weather      *bool   `json:"get_weather,omitempty"`
+	Schedule    *bool   `json:"manage_schedule,omitempty"`
+	LegacyTools *string `json:"tools,omitempty"`
+	Search      *bool   `json:"web_search,omitempty"`
+	Fetch       *bool   `json:"web_fetch,omitempty"`
+	Weather     *bool   `json:"get_weather,omitempty"`
 }
 
 // These fields shadow the embedded groups and tools fields at the JSON boundary.
@@ -146,7 +153,7 @@ type managementForm struct {
 
 func (g groupForm) toolFields() map[string]*bool {
 	return map[string]*bool{
-		scheduleToolName: g.Schedule, nativeSearch: g.NativeSearch, nativeRead: g.NativeRead,
+		scheduleToolName:  g.Schedule,
 		webSearchToolName: g.Search, webFetchToolName: g.Fetch, weatherToolName: g.Weather,
 	}
 }
@@ -156,7 +163,7 @@ func (f configForm) MarshalJSON() ([]byte, error) {
 	for i, group := range f.Groups {
 		row := groupForm{
 			groupSettings: group, Schedule: new(bool),
-			NativeSearch: new(bool), NativeRead: new(bool),
+
 			Search: new(bool), Fetch: new(bool), Weather: new(bool),
 		}
 		fields := row.toolFields()
@@ -207,12 +214,13 @@ func (f *configForm) UnmarshalJSON(data []byte) error {
 }
 
 func defaultConfig() config {
+	profile := modelProfile{Name: "default", ModelURL: deepSeekURL, SearchURL: deepSeekURL, Model: "deepseek-flash", Protocol: "deepseek", Thinking: true, Effort: "low", Vision: true}
 	return config{
-		Version: 1, Revision: newID(), Schedules: []schedule{},
+		modelProfile: profile, Version: 1, Revision: newID(), Schedules: []schedule{},
 		serviceSettings: serviceSettings{
-			ModelURL: deepSeekURL, SearchURL: deepSeekURL, Model: "deepseek-flash", Protocol: "deepseek",
+			Models:         []modelProfile{profile},
 			WeatherSources: defaultWeatherSources,
-			Thinking:       true, Effort: "low", Vision: true, InputBudget: 393216, MaxTokens: 8192,
+			InputBudget:    393216, MaxTokens: 8192,
 			MaxRounds: 1000, KeepRounds: 100, SummaryTokens: 32768, ToolMemory: defaultToolMemory(),
 			ChatSeconds: 180, Groups: []groupSettings{},
 		},
@@ -222,6 +230,7 @@ func defaultConfig() config {
 func decodeStoredConfig(data []byte) (config, error) {
 	stored := struct {
 		config
+		modelProfile
 		LegacyPlans   json.RawMessage `json:"plans"`
 		LegacyTargets json.RawMessage `json:"targets"`
 		LegacyTimeout json.RawMessage `json:"plan_seconds"`
@@ -235,6 +244,24 @@ func decodeStoredConfig(data []byte) (config, error) {
 	}
 	// Legacy weather plans require a new prompt and explicit authorization.
 	c := stored.config
+	if c.Models == nil && stored.Protocol != "" {
+		m := stored.modelProfile
+		m.Name = "default"
+		if m.Protocol == "compatible" {
+			// Require explicit selection of a new endpoint before sending any conversation.
+			m.Protocol = "responses"
+			m.NeedsReview = true
+		}
+		c.Models = []modelProfile{m}
+	}
+	for i, g := range c.Groups {
+		names := tokens(g.Tools)
+		kept := slices.DeleteFunc(names, func(n string) bool { return n == "deepseek_web_search" || n == "deepseek_read_url" })
+		if len(kept) != len(names) {
+			c.Groups[i].Tools = strings.Join(kept, ",")
+		}
+	}
+	c.modelProfile, _ = c.profile("")
 	for i := range c.Schedules {
 		s := &c.Schedules[i]
 		if s.Kind == "" {
@@ -272,14 +299,14 @@ func (c *config) scheduleActive(id, revision string) bool {
 	return ok && s.Enabled && s.Revision == revision
 }
 
-func (c serviceSettings) files() (string, string) {
+func (c modelProfile) files() (string, string) {
 	if c.FilesURL == "" {
 		return c.ModelURL, firstNonempty(c.FilesKey, c.ModelKey)
 	}
 	return c.FilesURL, c.FilesKey
 }
 
-func (c serviceSettings) searchKey() string {
+func (c modelProfile) searchKey() string {
 	if c.SearchKey == "" && c.SearchURL == c.ModelURL {
 		return c.ModelKey
 	}
@@ -329,7 +356,7 @@ func asciiToken(s string, limit int) bool {
 
 func (p *assistant) validateTools(s string) bool {
 	for _, name := range tokens(s) {
-		if _, ok := p.tools[name]; !ok && !nativeWebTool(name) {
+		if _, ok := p.tools[name]; !ok {
 			return false
 		}
 	}
@@ -343,20 +370,21 @@ func (p *assistant) validateConfig(c *config) error {
 	if len(c.Groups) > 100 || len(c.Schedules) > 32 {
 		return errors.New("群聊配置最多 100 个群，定时任务最多 32 项")
 	}
-	for _, endpoint := range []struct {
-		label, url string
-		optional   bool
-	}{
-		{"模型", c.ModelURL, false}, {"Search / Fetch", c.SearchURL, false}, {"Files", c.FilesURL, true},
-	} {
-		if !(endpoint.optional && endpoint.url == "") && !validateURL(endpoint.url) {
-			return fmt.Errorf("%s 基址须使用 HTTPS，不能包含账号、查询参数或片段", endpoint.label)
+	if len(c.Models) < 1 || len(c.Models) > 100 {
+		return errors.New("请配置 1 至 100 个模型")
+	}
+	seenModels := map[string]bool{}
+	for i, m := range c.Models {
+		if seenModels[m.Name] || len(m.Name) > 64 || strings.TrimSpace(m.Name) == "" || strings.ContainsAny(m.Name, "\r\n\x00") {
+			return fmt.Errorf("模型配置第 %d 项，请填写唯一配置名（最多 64 字节）", i+1)
+		}
+		seenModels[m.Name] = true
+		if err := m.validate(); err != nil {
+			return fmt.Errorf("模型配置第 %d 项，%w", i+1, err)
 		}
 	}
-	for _, key := range []string{c.ModelKey, c.SearchKey, c.FilesKey, c.WeatherKey} {
-		if len(key) > 4096 || strings.IndexFunc(key, func(r rune) bool { return r <= 32 || r > 126 }) >= 0 {
-			return errors.New("凭据格式无效")
-		}
+	if !validSecret(c.WeatherKey) {
+		return errors.New("天气凭据格式无效")
 	}
 	if c.WeatherSources != "" {
 		sources := tokens(c.WeatherSources)
@@ -370,15 +398,6 @@ func (p *assistant) validateConfig(c *config) error {
 		if len(sources) == 0 {
 			return errors.New("请填写至少一个天气来源")
 		}
-	}
-	if c.Protocol != "deepseek" && c.Protocol != "compatible" {
-		return errors.New("模型协议须为 deepseek 或 compatible")
-	}
-	if c.Model == "" || len(c.Model) > 128 || strings.IndexFunc(c.Model, unicode.IsSpace) >= 0 {
-		return errors.New("模型名称须为 1—128 字节，不能包含空白字符")
-	}
-	if !slices.Contains([]string{"low", "high", "max"}, c.Effort) {
-		return errors.New("思考强度须为 low、high 或 max")
 	}
 	if c.InputBudget < 4096 || c.InputBudget > maxInputBudget {
 		return fmt.Errorf("聊天输入预算须为 4096—%d", maxInputBudget)
@@ -415,8 +434,8 @@ func (p *assistant) validateConfig(c *config) error {
 		if !p.validateTools(g.Tools) {
 			return fmt.Errorf("群聊配置第 %d 项，允许的工具含未知名称", i+1)
 		}
-		if slices.ContainsFunc(tokens(g.Tools), nativeWebTool) && (c.Protocol != "deepseek" || c.Model != "deepseek-flash") {
-			return fmt.Errorf("群聊配置第 %d 项，请在基本配置中选择 deepseek 协议和 deepseek-flash 模型，或取消勾选 DeepSeek 原生搜索、DeepSeek 阅读链接", i+1)
+		if _, ok := c.profile(g.Profile); !ok {
+			return fmt.Errorf("群聊配置第 %d 项，找不到模型配置 %q", i+1, firstNonempty(g.Profile, "default"))
 		}
 		groups[g.ID] = true
 	}
@@ -479,23 +498,22 @@ func (p *assistant) SaveConfiguration(ctx context.Context, revision, values stri
 		return errors.New("缺少定时任务列表，请重新读取配置。如需删除全部任务，请提交空列表")
 	}
 	c := config{serviceSettings: form.serviceSettings, Version: 1, Revision: newID(), Schedules: []schedule{}}
-	c.ModelKey, err = applyKey(c.ModelKey, old.ModelKey, form.ClearModelKey)
-	if err == nil {
-		c.FilesKey, err = applyKey(c.FilesKey, old.FilesKey, form.ClearFilesKey)
+	if form.Models == nil {
+		return errors.New("缺少模型配置列表，请重新打开配置")
 	}
-	if err == nil {
-		c.SearchKey, err = applyKey(c.SearchKey, old.SearchKey, form.ClearSearchKey)
+	for i := range c.Models {
+		m := &c.Models[i]
+		m.Name = strings.TrimSpace(m.Name)
+		prior, _ := old.profile(m.Name)
+		if err := m.prepare(prior); err != nil {
+			return fmt.Errorf("模型配置第 %d 项，%w", i+1, err)
+		}
 	}
-	if err == nil {
-		c.WeatherKey, err = applyKey(c.WeatherKey, old.WeatherKey, form.ClearWeatherKey)
-	}
+	c.modelProfile, _ = c.profile("")
+	c.WeatherKey, err = applyKey(c.WeatherKey, old.WeatherKey, form.ClearWeatherKey)
 	if err != nil {
 		return err
 	}
-	c.ModelURL = normalizeEndpoint(c.ModelURL, "/chat/completions")
-	c.SearchURL = normalizeEndpoint(c.SearchURL, "/v1/tools/search")
-	c.SearchURL = strings.TrimSuffix(c.SearchURL, "/v1/tools/fetch")
-	c.FilesURL = normalizeEndpoint(c.FilesURL, "/files")
 	c.WeatherSources = firstNonempty(normalizeWeatherSources(c.WeatherSources), defaultWeatherSources)
 	for i := range c.Groups {
 		c.Groups[i].Tools = normalizeTokens(c.Groups[i].Tools)
@@ -531,10 +549,96 @@ func normalizeEndpoint(raw, suffix string) string {
 
 func (p *assistant) configValues(c *config) ([]byte, error) {
 	f := configForm{serviceSettings: c.serviceSettings, Schedules: make([]scheduleForm, 0, len(c.Schedules))}
-	f.ModelKey, f.FilesKey, f.SearchKey, f.WeatherKey = "", "", "", ""
+	f.WeatherKey = ""
+	f.Models = slices.Clone(c.Models)
+	for i := range f.Models {
+		m := &f.Models[i]
+		m.ModelKey, m.FilesKey, m.SearchKey = "", "", ""
+	}
 	f.WeatherSources = firstNonempty(f.WeatherSources, defaultWeatherSources)
 	for _, s := range c.Schedules {
 		f.Schedules = append(f.Schedules, p.scheduleView(s, p.now()))
 	}
 	return json.Marshal(f)
+}
+
+func (c *config) profile(name string) (modelProfile, bool) {
+	name = firstNonempty(name, "default")
+	for _, m := range c.Models {
+		if m.Name == name {
+			return m, true
+		}
+	}
+	return modelProfile{}, false
+}
+
+func (c *config) forGroup(id string) *config {
+	g, _ := c.group(id)
+	snapshot := *c
+	snapshot.modelProfile, _ = c.profile(g.Profile)
+	return &snapshot
+}
+
+func validSecret(key string) bool {
+	return len(key) <= 4096 && strings.IndexFunc(key, func(r rune) bool { return r <= 32 || r > 126 }) < 0
+}
+
+func (m modelProfile) validate() error {
+	if m.Protocol != "deepseek" && m.Protocol != "responses" {
+		return errors.New("请选择 DeepSeek 或 OpenAI Responses")
+	}
+	if !validateURL(m.ModelURL) || m.FilesURL != "" && !validateURL(m.FilesURL) || m.SearchURL != "" && !validateURL(m.SearchURL) {
+		return errors.New("基址须使用 HTTPS，不能包含账号、查询参数或片段")
+	}
+	if !validSecret(m.ModelKey) || !validSecret(m.FilesKey) || !validSecret(m.SearchKey) {
+		return errors.New("凭据格式无效")
+	}
+	if m.Model == "" || len(m.Model) > 128 || strings.IndexFunc(m.Model, unicode.IsSpace) >= 0 {
+		return errors.New("模型名称须为 1—128 字节，不能包含空白字符")
+	}
+	efforts := []string{"low", "high", "max"}
+	if m.Protocol == "responses" {
+		efforts = []string{"low", "medium", "high", "xhigh", "max"}
+	}
+	if m.Thinking && !slices.Contains(efforts, m.Effort) {
+		return fmt.Errorf("思考强度可选 %s", strings.Join(efforts, "、"))
+	}
+	return nil
+}
+
+func (m *modelProfile) prepare(old modelProfile) error {
+	suffix := "/chat/completions"
+	if m.Protocol == "responses" {
+		suffix = "/responses"
+	}
+	m.ModelURL = normalizeEndpoint(m.ModelURL, suffix)
+	m.NeedsReview = false
+	if m.Protocol == "responses" {
+		m.FilesURL, m.FilesKey, m.SearchURL, m.SearchKey = "", "", "", ""
+		old.FilesKey, old.SearchKey = "", ""
+	} else {
+		m.FilesURL = normalizeEndpoint(m.FilesURL, "/files")
+		m.SearchURL = firstNonempty(normalizeEndpoint(normalizeEndpoint(m.SearchURL, "/v1/tools/search"), "/v1/tools/fetch"), deepSeekURL)
+	}
+	for _, v := range []struct {
+		key     *string
+		prior   string
+		clear   bool
+		changed bool
+	}{
+		{&m.ModelKey, old.ModelKey, m.ClearModelKey, m.ModelURL != old.ModelURL || m.Protocol != old.Protocol},
+		{&m.FilesKey, old.FilesKey, m.ClearFilesKey, firstNonempty(m.FilesURL, m.ModelURL) != firstNonempty(old.FilesURL, old.ModelURL)},
+		{&m.SearchKey, old.SearchKey, m.ClearSearchKey, m.SearchURL != old.SearchURL},
+	} {
+		if v.changed && v.prior != "" && *v.key == "" && !v.clear {
+			return errors.New("服务地址或协议变化，请重新填写对应凭据或勾选清除")
+		}
+		key, err := applyKey(*v.key, v.prior, v.clear)
+		if err != nil {
+			return err
+		}
+		*v.key = key
+	}
+	m.ClearModelKey, m.ClearFilesKey, m.ClearSearchKey = false, false, false
+	return nil
 }

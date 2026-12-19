@@ -87,7 +87,7 @@ func newScheduleTest(t *testing.T, h *fakeHost, tr transportFunc, row scheduleFo
 		row.Every = 1
 	}
 	c := configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103", Tools: scheduleToolName}, {ID: "104"}}
 		f.Schedules = []scheduleForm{row}
 	})
@@ -269,12 +269,12 @@ func TestScheduleRetryMemory(t *testing.T) {
 				if models.Add(1) == 1 {
 					return modelText("compressed"), nil
 				}
-				return jsonResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_content":"trace","server_tool_calls":` + readSteps + `,"annotations":[{"type":"url_citation","url_citation":{"start_index":0,"end_index":3,"url":"https://example.org/a"}}]}}]}`), nil
+				return jsonResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_content":"trace"}}]}`), nil
 			}
 			p, clock, s := newScheduleTest(t, h, tr, scheduleForm{Remaining: 1})
 			cfg := configureTest(t, p, func(f *configForm) {
 				f.MaxRounds, f.KeepRounds = 2, 1
-				f.Groups[0].Tools = nativeRead
+				f.Groups[0].Tools = webFetchToolName
 			})
 			target, _ := groupTarget("103")
 			m := emptyMemory()
@@ -328,8 +328,8 @@ func TestScheduleRetryMemory(t *testing.T) {
 				t.Fatalf("history: %d entries, summary %q", len(got.Entries), got.Summary)
 			}
 			last := got.Entries[want-1]
-			if last.Web == nil || last.Web.ServerCalls != readSteps || last.Web.Final == nil || *last.Web.Final != "trace" ||
-				last.Sources != "https://example.org/a" || last.Confirmed.IsZero() || last.Assistant != "answer" {
+			if last.Reasoning == nil || last.Reasoning.Final == nil || *last.Reasoning.Final != "trace" ||
+				last.Confirmed.IsZero() || last.Assistant != "answer" {
 				t.Fatalf("incomplete reply: %+v", last)
 			}
 		})

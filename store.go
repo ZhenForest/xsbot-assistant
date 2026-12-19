@@ -117,6 +117,12 @@ func syncDirectory(dir string) error {
 	return d.Sync()
 }
 
+type serverUsage struct {
+	Search int64 `json:"tool_search"`
+	Fetch  int64 `json:"tool_fetch"`
+	Image  int64 `json:"tool_image_search"`
+}
+
 type usage struct {
 	ScheduleWritten bool        `json:"schedule_written,omitempty"`
 	Input           int64       `json:"input_tokens,omitempty"`
@@ -131,6 +137,8 @@ type usage struct {
 }
 
 type runRecord struct {
+	Profile        string            `json:"profile,omitempty"`
+	PlanProfile    string            `json:"plan_profile,omitempty"`
 	PreviousUsage  []usage           `json:"prior_attempt_usage,omitempty"`
 	ScheduleRev    string            `json:"schedule_revision,omitempty"`
 	Try            int               `json:"schedule_attempt,omitempty"`

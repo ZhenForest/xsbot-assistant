@@ -373,15 +373,8 @@ var webReferencePattern = regexp.MustCompile(`<ref>([^<>\r\n]*)</ref>`)
 
 // Keep URLs for follow-up questions. Never insert citations into the QQ text
 // or strip ordinary prose, links or bracketed numbers such as array indices.
-func webReply(text string, sources []webSource, readLinks []string, citations []webCitation) (string, []string) {
+func webReply(text string, sources []webSource, readLinks []string) (string, []string) {
 	var links []string
-	length := utf8.RuneCountInString(text)
-	sort.SliceStable(citations, func(i, j int) bool { return citations[i].End < citations[j].End })
-	for _, c := range citations {
-		if c.End <= length {
-			links = appendReplySource(links, c.URL)
-		}
-	}
 	// Earlier conversations may still lead the model to emit legacy markers.
 	if len(sources) > 0 {
 		text = webReferencePattern.ReplaceAllStringFunc(text, func(marker string) string {

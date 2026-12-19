@@ -222,8 +222,8 @@ func TestExpiredToolReplayBeforeBudgetAndAfterRestart(t *testing.T) {
 		return sdk.SendResult{Ref: sdk.MessageRef{Target: target, ID: 2}, ConfirmedAt: now}, nil
 	}}
 	p := pluginForTest(t, h, clock, nil)
-	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+	cfg := configureTest(t, p, func(f *configForm) {
+		f.Models[0].ModelKey = "simulated"
 		f.InputBudget = 4096
 		f.Groups = []groupSettings{{ID: "103", Tools: "web_search"}}
 	})
@@ -231,6 +231,7 @@ func TestExpiredToolReplayBeforeBudgetAndAfterRestart(t *testing.T) {
 	m := emptyMemory()
 	m.Revision = newID()
 	entry := historyEntry(now.Add(-61*time.Minute), historyStep(webSearchToolName))
+	entry.Reasoning.Provider = cfg.historyProvider()
 	raw := strings.Repeat("payload", 1000)
 	entry.Reasoning.Steps[0].Results[0] = raw
 	m.Entries = []memoryEntry{entry}
@@ -297,7 +298,7 @@ func TestToolMemoryZeroKeepsLiveResult(t *testing.T) {
 		return modelText("visible"), nil
 	})
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.ToolMemory.Rounds = 0
 		f.Groups = []groupSettings{{ID: "103", Tools: "web_search"}}
 	})
@@ -308,4 +309,12 @@ func TestToolMemoryZeroKeepsLiveResult(t *testing.T) {
 	if err != nil || len(m.Entries) != 1 || m.Entries[0].Reasoning.Steps[0].Results[0] != expiredToolResult || m.Entries[0].Assistant != "visible" {
 		t.Fatal("zero retention saved raw result or lost answer")
 	}
+}
+
+const readSteps = `[{"index":0,"calls":[{"index":0,"id":"srv-1","type":"deepseek_read_url","kind":"read_link","action":{"type":"read_link","url":"https://example.org/a"},"status":"completed","page":{"published_at":null},"signature":"opaque-1","extra":{"future":null}}]}]`
+
+func webTurn(t *testing.T, p *assistant, id int64) runRecord {
+	t.Helper()
+	deliverTest(t, p, groupMessage(id, "请查看 https://example.org/a"))
+	return terminalRun(t, p, "103", stableID(fmt.Sprintf("chat:group-103:%d", id)))
 }

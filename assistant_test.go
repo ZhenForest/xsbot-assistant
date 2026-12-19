@@ -214,8 +214,8 @@ func TestToolExchangeAndTextReplayAfterRestart(t *testing.T) {
 				return modelText("first answer"), nil
 			case 3:
 				if !strings.Contains(string(body), "first answer") || !strings.Contains(string(body), "first question") ||
-					strings.Contains(string(body), "raw-tool-only-data") || strings.Contains(string(body), "call-01") ||
-					strings.Contains(string(body), `"role":"tool"`) {
+					!strings.Contains(string(body), "raw-tool-only-data") || !strings.Contains(string(body), "call-01") ||
+					!strings.Contains(string(body), `"role":"tool"`) {
 					t.Errorf("unexpected persisted context: %s", body)
 				}
 				return modelText("follow-up answer"), nil
@@ -225,8 +225,8 @@ func TestToolExchangeAndTextReplayAfterRestart(t *testing.T) {
 	}
 	p := pluginForTest(t, h, nil, tr)
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
-		f.Thinking = false
+		f.Models[0].ModelKey = "simulated"
+		f.Models[0].Thinking = false
 		f.Groups = []groupSettings{{ID: "103", Persona: "Answer in a group.", Tools: "web_search"}}
 	})
 	m := groupMessage(-44, "first question")
@@ -326,7 +326,7 @@ func TestThinkingToolHistoryAfterRestart(t *testing.T) {
 			t.Errorf("reasoning on call %d = %#v, want %#v", call, reasons, wantReasons[call-1])
 		}
 		wantResults := [][]string{nil, {"lookup-1"}, {"lookup-1", "lookup-2"}, {"lookup-1", "lookup-2"},
-			{"lookup-1", "lookup-2"}, nil, {"lookup-1", "lookup-2"}, nil}
+			{"lookup-1", "lookup-2"}, nil, {"lookup-1", "lookup-2"}, {"lookup-1", "lookup-2"}}
 		if !slices.Equal(toolResults, wantResults[call-1]) {
 			t.Errorf("tool results on call %d = %#v", call, toolResults)
 		}
@@ -347,7 +347,7 @@ func TestThinkingToolHistoryAfterRestart(t *testing.T) {
 	}
 	p := pluginForTest(t, h, nil, transport)
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey, f.Effort = "simulated", "high"
+		f.Models[0].ModelKey, f.Models[0].Effort = "simulated", "high"
 		f.Groups = []groupSettings{{ID: "103", Tools: "web_search"}}
 	})
 	target, _ := groupTarget("103")
@@ -374,7 +374,7 @@ func TestThinkingToolHistoryAfterRestart(t *testing.T) {
 	send(23)
 	configureTest(t, p, func(f *configForm) { f.Groups[0].Tools = "web_search" })
 	send(24)
-	configureTest(t, p, func(f *configForm) { f.Model = "another-model" })
+	configureTest(t, p, func(f *configForm) { f.Models[0].Model = "another-model" })
 	send(25)
 	wantReplies := []string{"first final answer", "direct answer", "next answer", "plain answer", "next answer", "next answer"}
 	sent := h.messages()
@@ -453,7 +453,7 @@ func TestScheduledMessageUsesSharedQueueToolsAndMemory(t *testing.T) {
 	}
 	p := pluginForTest(t, h, clock, tr)
 	c := configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103", Tools: "web_search"}}
 		f.Schedules = []scheduleForm{{Enabled: true, Time: "08:05", Group: "103", Prompt: prompt}}
 	})
@@ -548,7 +548,7 @@ func TestScheduleRemovalRequiresExplicitList(t *testing.T) {
 func TestLegacyWeatherConfigLoadsWithoutActiveSchedules(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir()}
 	legacy := defaultConfig()
-	legacy.ModelKey = "simulated"
+	legacy.Models[0].ModelKey = "simulated"
 	legacy.Groups = []groupSettings{{ID: "103", Tools: "get_weather,web_search"}}
 	data, err := json.Marshal(legacy)
 	if err != nil {
@@ -572,7 +572,7 @@ func TestLegacyWeatherConfigLoadsWithoutActiveSchedules(t *testing.T) {
 	}
 	p := pluginForTest(t, h, nil, nil)
 	current, err := p.managementConfig(context.Background(), "")
-	if err != nil || len(current.Schedules) != 0 || current.ModelKey != legacy.ModelKey ||
+	if err != nil || len(current.Schedules) != 0 || current.ModelKey != legacy.Models[0].ModelKey ||
 		!slices.Equal(current.Groups, legacy.Groups) {
 		t.Fatalf("loaded legacy configuration = %#v, %v", current, err)
 	}
@@ -604,7 +604,7 @@ func TestDisablingScheduledMessageCancelsInFlightReply(t *testing.T) {
 		return modelText("late reply"), nil
 	})
 	c := configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103"}}
 		f.Schedules = []scheduleForm{{Enabled: true, Time: "08:05", Group: "103", Prompt: "Say hello."}}
 	})
@@ -634,7 +634,7 @@ func TestMemoryEditCancelsInFlightAnswer(t *testing.T) {
 		return modelText("old answer"), nil
 	})
 	c := configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103"}}
 	})
 	deliverTest(t, p, groupMessage(10, "test cancellation"))
@@ -679,7 +679,7 @@ func TestLegacyMemoryImportIsIdempotentAndKeepsGroupConfig(t *testing.T) {
 	ctx := context.Background()
 	wantGroup := groupSettings{ID: "103", Persona: "已手工填写的群人格", Tools: "web_search"}
 	c := configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{wantGroup}
 	})
 	empty := emptyMemory()
@@ -879,7 +879,7 @@ func TestQuotedImageUploadsAndKeepsInputOrder(t *testing.T) {
 		return modelText("saw image"), nil
 	})
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103"}}
 	})
 	m := groupMessage(9, "before photo")
@@ -904,7 +904,7 @@ func TestSendTimeoutLeavesMemoryEmpty(t *testing.T) {
 	}}
 	p := pluginForTest(t, h, nil, func(*http.Request) (*http.Response, error) { return modelText("possible delivery"), nil })
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103"}}
 	})
 	msg := groupMessage(11, "Send timeout")
@@ -923,7 +923,7 @@ func TestExpiredImageRepliesWithDiagnosticOnly(t *testing.T) {
 		return nil, fmt.Errorf("unexpected request")
 	})
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103"}}
 	})
 	msg := groupMessage(12, "")

@@ -79,12 +79,12 @@ func (p *assistant) prepareAttachment(ctx context.Context, t *task, file incomin
 	if err != nil {
 		return out, err
 	}
-	purpose, image, err := attachmentPurpose(file.name, data)
+	info, err := inspectAttachment(file.name, data)
 	if err != nil {
 		return out, err
 	}
 	partType := "attachment"
-	if image {
+	if info.image {
 		if !imageEnabled(t.config) {
 			return out, errors.New("attachment_vision_disabled")
 		}
@@ -95,67 +95,91 @@ func (p *assistant) prepareAttachment(ctx context.Context, t *task, file incomin
 			return out, err
 		}
 		partType = "attachment_image"
-	} else if t.config.Protocol != "deepseek" || t.config.Model != "deepseek-flash" {
+	} else if t.config.Protocol == "deepseek" && t.config.Model != "deepseek-flash" {
 		return out, errors.New("attachment_model_unsupported")
 	}
-	// For non-image user_data, Files may report the size of the converted content.
-	requireOriginalSize := image || purpose != "user_data"
-	id, _, err := p.uploadFile(ctx, t, file.name, purpose, data, attachmentTTL, requireOriginalSize)
-	if err != nil {
-		return out, err
+	out = memoryPart{Type: partType, Text: fmt.Sprintf("\n[文件附件：%q]\n", file.name)}
+	if t.config.Protocol == "responses" {
+		if info.mime == "" {
+			return memoryPart{}, errors.New("attachment_format_unsupported")
+		}
+		out.Filename = firstNonempty(strings.TrimSuffix(file.name, path.Ext(file.name)), "document") + info.ext
+		out.Payload = dataURL(info.mime, data)
+		return out, nil
 	}
-	return memoryPart{Type: partType, Text: fmt.Sprintf("\n[文件附件：%q]\n", file.name), Mark: id}, nil
+	// Files may report a converted size for non-image user_data.
+	out.Payload, _, err = p.uploadFile(ctx, t, file.name, info.purpose, data, attachmentTTL, info.image || info.purpose != "user_data")
+	return out, err
 }
 
-func attachmentPurpose(name string, data []byte) (purpose string, image bool, err error) {
-	unsupported := errors.New("attachment_format_unsupported")
+type attachmentInfo struct {
+	purpose, ext, mime string
+	image              bool
+}
+
+// Recognize the bytes once. A missing MIME here means the type is only
+// supported by the Files service. Never reinterpret binary content as text.
+func inspectAttachment(name string, data []byte) (attachmentInfo, error) {
 	const rich = "rich_layout_recognition"
-	const userData = "user_data"
+	const plain = "user_data"
 	if len(data) == 0 {
-		return "", false, errors.New("attachment_empty")
+		return attachmentInfo{}, errors.New("attachment_empty")
 	}
+	ext := strings.ToLower(path.Ext(name))
 	sniffed := http.DetectContentType(data)
 	switch sniffed {
 	case "image/jpeg", "image/png", "image/gif", "image/webp":
-		return userData, true, nil
+		return attachmentInfo{purpose: plain, mime: sniffed, image: true}, nil
 	case "application/pdf":
-		return rich, false, nil
+		return attachmentInfo{rich, ".pdf", sniffed, false}, nil
 	case "image/bmp":
 		if len(data) >= 14 && bytes.Equal(data[6:10], []byte{0, 0, 0, 0}) {
-			return rich, false, nil
+			return attachmentInfo{purpose: rich}, nil
 		}
 	}
 	switch {
-	case bytes.HasPrefix(data, []byte("II\x2a\x00")),
-		bytes.HasPrefix(data, []byte("MM\x00\x2a")),
-		bytes.HasPrefix(data, []byte("II\x2b\x00")),
-		bytes.HasPrefix(data, []byte("MM\x00\x2b")):
-		return rich, false, nil
+	case bytes.HasPrefix(data, []byte("II\x2a\x00")), bytes.HasPrefix(data, []byte("MM\x00\x2a")), bytes.HasPrefix(data, []byte("II\x2b\x00")), bytes.HasPrefix(data, []byte("MM\x00\x2b")):
+		return attachmentInfo{purpose: rich}, nil
 	case sniffed == "application/zip":
-		if purpose := zipAttachmentPurpose(data); purpose != "" {
-			return purpose, false, nil
+		const office = "application/vnd.openxmlformats-officedocument."
+		switch zipAttachmentExtension(data) {
+		case ".docx":
+			return attachmentInfo{rich, ".docx", office + "wordprocessingml.document", false}, nil
+		case ".pptx":
+			return attachmentInfo{rich, ".pptx", office + "presentationml.presentation", false}, nil
+		case ".xlsx":
+			return attachmentInfo{plain, ".xlsx", office + "spreadsheetml.sheet", false}, nil
+		case ".epub":
+			return attachmentInfo{purpose: plain}, nil
 		}
 	case bytes.HasPrefix(data, []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")):
-		// Older Office formats and encrypted OOXML share the compound-file signature.
-		switch strings.ToLower(path.Ext(name)) {
-		case ".doc", ".docx", ".ppt", ".pptx":
-			return rich, false, nil
-		case ".xls", ".xlsx":
-			return userData, false, nil
+		switch ext {
+		case ".doc":
+			return attachmentInfo{rich, ext, "application/msword", false}, nil
+		case ".ppt":
+			return attachmentInfo{rich, ext, "application/vnd.ms-powerpoint", false}, nil
+		case ".xls":
+			return attachmentInfo{plain, ext, "application/vnd.ms-excel", false}, nil
+		case ".docx", ".pptx":
+			return attachmentInfo{purpose: rich}, nil
+		case ".xlsx":
+			return attachmentInfo{purpose: plain}, nil
 		}
 	case len(data) >= 78 && string(data[60:68]) == "BOOKMOBI":
-		if !strings.EqualFold(path.Ext(name), ".azw3") {
-			return userData, false, nil
+		if ext != ".azw3" {
+			return attachmentInfo{purpose: plain}, nil
 		}
-	default:
-		if isTextAttachment(data, sniffed) {
-			return userData, false, nil
+	case isTextAttachment(data, sniffed):
+		mime := map[string]string{".csv": "text/csv", ".tsv": "text/tsv", ".json": "application/json", ".md": "text/markdown", ".html": "text/html", ".xml": "text/xml"}[ext]
+		if mime == "" {
+			ext, mime = ".txt", "text/plain"
 		}
+		return attachmentInfo{plain, ext, mime, false}, nil
 	}
-	return "", false, unsupported
+	return attachmentInfo{}, errors.New("attachment_format_unsupported")
 }
 
-func zipAttachmentPurpose(data []byte) string {
+func zipAttachmentExtension(data []byte) string {
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return ""
@@ -179,14 +203,20 @@ func zipAttachmentPurpose(data []byte) string {
 			files["epub"] = err == nil && string(body) == epub
 		}
 	}
-	switch {
-	case files["[Content_Types].xml"] && (files["word/document.xml"] || files["ppt/presentation.xml"]):
-		return "rich_layout_recognition"
-	case files["[Content_Types].xml"] && files["xl/workbook.xml"], files["epub"] && files["META-INF/container.xml"]:
-		return "user_data"
-	default:
-		return ""
+	if files["[Content_Types].xml"] {
+		switch {
+		case files["word/document.xml"]:
+			return ".docx"
+		case files["ppt/presentation.xml"]:
+			return ".pptx"
+		case files["xl/workbook.xml"]:
+			return ".xlsx"
+		}
 	}
+	if files["epub"] && files["META-INF/container.xml"] {
+		return ".epub"
+	}
+	return ""
 }
 
 func isTextAttachment(data []byte, sniffed string) bool {
@@ -216,7 +246,7 @@ func attachmentFailureText(err error) string {
 	case "too_many_attachments":
 		return "一次只能读取一份文件。请单独回复想提问的那份附件。"
 	case "attachment_vision_disabled":
-		return "这份附件是图片。请管理员开启「按 Files 协议理解图片」并选择支持图片的模型。"
+		return "这份附件是图片。请管理员开启「图片理解」并选择支持图片的模型。"
 	case "attachment_model_unsupported":
 		return "读取这类附件需要使用 DeepSeek 协议的 deepseek-flash 模型。"
 	case "attachment_format_unsupported":

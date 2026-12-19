@@ -16,52 +16,48 @@ import (
 func TestWebLinkOnRequest(t *testing.T) {
 	const link = "https://example.org/info"
 	const answer = "看第 [1] 项，原文在 " + link
-	for _, tools := range []string{webSearchToolName, nativeSearch} {
-		t.Run(tools, func(t *testing.T) {
-			h := &fakeHost{dir: t.TempDir()}
-			var calls atomic.Int32
-			p := pluginForTest(t, h, nil, func(r *http.Request) (*http.Response, error) {
-				if r.URL.Path == "/v1/tools/search" {
-					return jsonResponse(`{"results":[{"url":"https://example.org/info","title":"info"}]}`), nil
-				}
-				var req struct {
-					Messages []modelMessage `json:"messages"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-					return nil, err
-				}
-				system := fmt.Sprint(req.Messages[0].Content)
-				if strings.Contains(system, "<ref>") || !strings.Contains(system, "明确索要链接") || !strings.Contains(system, "不加引用角标") {
-					t.Errorf("wrong web prompt: %s", system)
-				}
-				if tools == webSearchToolName && calls.Add(1) == 1 {
-					return webToolFixture("s", tools, `{"query":"info"}`), nil
-				}
-				return jsonResponse(fmt.Sprintf(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q,"annotations":[{"type":"url_citation","url_citation":{"start_index":0,"end_index":3,"url":%q}}]}}]}`, answer, link)), nil
-			})
-			configureTest(t, p, func(f *configForm) {
-				f.ModelKey = "simulated"
-				f.Thinking = false
-				f.Groups = []groupSettings{{ID: "103", Tools: tools}}
-			})
-			msg := groupMessage(22, "把原文链接发给我")
-			deliverTest(t, p, msg)
-			run := terminalRun(t, p, "103", stableID("chat:group-103:22"))
-			if run.Memory != "memory_committed" || h.messages()[0][1].Text != answer {
-				t.Fatalf("reply changed: %+v %+v", run, h.messages())
-			}
-			mem, _, err := p.readMemory(msg.Ref.Target)
-			if err != nil || len(mem.Entries) != 1 || mem.Entries[0].Sources != link {
-				t.Fatalf("internal URL: %+v %v", mem, err)
-			}
-		})
+	h := &fakeHost{dir: t.TempDir()}
+	var calls atomic.Int32
+	p := pluginForTest(t, h, nil, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/tools/search" {
+			return jsonResponse(`{"results":[{"url":"https://example.org/info","title":"info"}]}`), nil
+		}
+		var req struct {
+			Messages []modelMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		system := fmt.Sprint(req.Messages[0].Content)
+		if strings.Contains(system, "<ref>") || !strings.Contains(system, "明确索要链接") || !strings.Contains(system, "不加引用角标") {
+			t.Errorf("wrong web prompt: %s", system)
+		}
+		if calls.Add(1) == 1 {
+			return webToolFixture("s", webSearchToolName, `{"query":"info"}`), nil
+		}
+		return jsonResponse(fmt.Sprintf(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q,"annotations":[{"type":"url_citation","url_citation":{"start_index":0,"end_index":3,"url":%q}}]}}]}`, answer, link)), nil
+	})
+	configureTest(t, p, func(f *configForm) {
+		f.Models[0].ModelKey = "simulated"
+		f.Models[0].Thinking = false
+		f.Groups = []groupSettings{{ID: "103", Tools: webSearchToolName}}
+	})
+	msg := groupMessage(22, "把原文链接发给我")
+	deliverTest(t, p, msg)
+	run := terminalRun(t, p, "103", stableID("chat:group-103:22"))
+	if run.Memory != "memory_committed" || h.messages()[0][1].Text != answer {
+		t.Fatalf("reply changed: %+v %+v", run, h.messages())
+	}
+	mem, _, err := p.readMemory(msg.Ref.Target)
+	if err != nil || len(mem.Entries) != 1 || mem.Entries[0].Sources != link {
+		t.Fatalf("internal URL: %+v %v", mem, err)
 	}
 }
 
 func TestToolPromptPermissions(t *testing.T) {
 	p := newAssistant()
 	c := defaultConfig()
-	names := []string{nativeSearch, nativeRead, webSearchToolName, webFetchToolName, weatherToolName}
+	names := []string{webSearchToolName, webFetchToolName, weatherToolName, scheduleToolName}
 	for mask := 0; mask < 1<<len(names); mask++ {
 		var enabled []string
 		for i, name := range names {
@@ -75,23 +71,19 @@ func TestToolPromptPermissions(t *testing.T) {
 				c.Thinking, c.Vision = thinking, vision
 				messages := p.messagesFor(&task{config: &c}, g, emptyMemory(), nil)
 				system := messages[0].Content.(string)
-				search := slices.Contains(enabled, nativeSearch) || slices.Contains(enabled, webSearchToolName)
-				deep := thinking && slices.Contains(enabled, nativeSearch)
-				read := slices.Contains(enabled, nativeRead) && !deep
+				search := slices.Contains(enabled, webSearchToolName)
 				fetch := slices.Contains(enabled, webFetchToolName)
 				for text, want := range map[string]bool{
-					"【当前可用能力】":   mask != 0,
-					"【联网查询原则】":   search || read || fetch,
-					"【网页回复】":     search || read || fetch,
-					"可以联网搜索":     search,
-					"先主动搜索":      search,
-					"以图搜图":       vision && slices.Contains(enabled, nativeSearch),
-					"打开搜索结果":     deep,
-					"前 10 个不同":   read,
-					"先读取可用链接":    read || fetch,
-					"web_search": slices.Contains(enabled, webSearchToolName),
-					"web_fetch":  fetch,
-					"逐日天气":       slices.Contains(enabled, weatherToolName),
+					"【当前可用能力】":        mask != 0,
+					"【联网查询原则】":        search || fetch,
+					"【网页回复】":          search || fetch,
+					"可以联网搜索":          search,
+					"先主动搜索":           search,
+					"先读取可用链接":         fetch,
+					"web_search":      slices.Contains(enabled, webSearchToolName),
+					"web_fetch":       fetch,
+					"逐日天气":            slices.Contains(enabled, weatherToolName),
+					"manage_schedule": slices.Contains(enabled, scheduleToolName),
 				} {
 					if strings.Contains(system, text) != want {
 						t.Fatalf("tools=%v thinking=%t vision=%t: want %q present=%t in %s", enabled, thinking, vision, text, want, system)
@@ -102,10 +94,10 @@ func TestToolPromptPermissions(t *testing.T) {
 	}
 }
 
-func TestNativeSearchPromptWithOldDenial(t *testing.T) {
+func TestWebSearchPromptWithOldDenial(t *testing.T) {
 	p := newAssistant()
 	c := defaultConfig()
-	g := groupSettings{Persona: "用短句", Tools: "deepseek_web_search,deepseek_read_url"}
+	g := groupSettings{Persona: "用短句", Tools: webSearchToolName}
 	m := memoryFile{Entries: []memoryEntry{{User: []memoryPart{{Type: "text", Text: "你能上网吗？"}}, Assistant: "我不能联网。"}}}
 	current := []memoryPart{{Type: "text", Text: "这个游戏最近更新了什么？"}}
 	messages := p.messagesFor(&task{config: &c}, g, m, current)
@@ -228,7 +220,7 @@ func TestWebSearchFetchAndPrivateSources(t *testing.T) {
 		return nil, fmt.Errorf("unexpected request: %s", req.URL)
 	})
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103", Tools: "web_search,web_fetch"}}
 	})
 	message := groupMessage(57, "请查阅项目的最新发布说明。")
@@ -267,7 +259,7 @@ func TestWebSearchDistinguishesEmptyAndFilteredResults(t *testing.T) {
 		}
 	})
 	cfg := configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103", Tools: "web_search"}}
 	})
 	task := &task{config: cfg, run: runRecord{ID: newID(), Group: "103", Origin: "chat"}}
@@ -296,7 +288,7 @@ func TestWebFetchExplicitURLAndUnknownSource(t *testing.T) {
 		return jsonResponse(`{"title":"Title","content":"   "}`), nil
 	})
 	cfg := configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103", Tools: "web_fetch"}}
 	})
 	task := &task{config: cfg, run: runRecord{ID: newID(), Group: "103", Origin: "chat"}}

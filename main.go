@@ -18,7 +18,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.6.0",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.7.0",
 	Description: "群聊、图片回复、工具调用与定时群消息",
 }
 
@@ -296,7 +296,7 @@ func (p *assistant) dispatchLocked() {
 }
 
 func (p *assistant) launchLocked(t *task) {
-	t.config = p.config
+	t.config = p.config.forGroup(t.run.Group)
 	ctx, cancel := context.WithTimeout(p.ctx, time.Duration(t.config.ChatSeconds)*time.Second)
 	t.cancel = cancel
 	p.active[t.run.ID] = t
@@ -359,6 +359,7 @@ func (p *assistant) startRun(t *task) bool {
 	}) {
 		return false
 	}
+	t.run.Profile = t.config.Name
 	t.run.Started, t.run.Status, t.run.ConfigRev = p.now().UTC(), "running", t.config.Revision
 	if err := p.putRun(t.run); err != nil {
 		p.host.Log("WARN", "state_write_failed "+t.run.ID)
@@ -457,6 +458,9 @@ func (p *assistant) toolAllowed(t *task, name string) bool {
 	if p.checkTaskLocked(t) != nil {
 		return false
 	}
+	if t.config.Protocol == "responses" && (name == webFetchToolName || name == webSearchToolName) {
+		return false
+	}
 	groupAtStart, _ := t.config.group(t.run.Group)
 	current, _ := p.config.group(t.run.Group)
 	return slices.Contains(tokens(groupAtStart.Tools), name) && slices.Contains(tokens(current.Tools), name)
@@ -531,7 +535,7 @@ func (p *assistant) publishConfig(c *config) {
 		for _, t := range p.active {
 			attachmentsRevoked := g.AllowAttachments && !newGroup.AllowAttachments && slices.ContainsFunc(t.parts, isAttachmentPart)
 			renderRevoked := g.AllowRender && !newGroup.AllowRender
-			if t.run.Group == g.ID && (!ok || permissionRemoved(g.Tools, newGroup.Tools) || attachmentsRevoked || renderRevoked) {
+			if t.run.Group == g.ID && (!ok || t.config.modelProfile != c.forGroup(g.ID).modelProfile || permissionRemoved(g.Tools, newGroup.Tools) || attachmentsRevoked || renderRevoked) {
 				t.cancel()
 			}
 		}

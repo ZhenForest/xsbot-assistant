@@ -39,41 +39,34 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 	if err != nil {
 		return sdk.Configuration{}, err
 	}
+	models := modelFields()
+	for _, m := range c.Models {
+		if m.NeedsReview {
+			models.Hint = "旧兼容配置已暂停。请确认中转站支持 Responses，并核对地址及凭据后再保存。" + models.Hint
+			break
+		}
+	}
 	groups := listField("groups", "群聊配置", "展开群聊，勾选允许使用的工具。新群默认不授权，定时任务沿用本群权限。最多 100 个群，移除群会停用该群的定时任务，保留群记忆。",
 		field("id", "QQ群号", "text", "填写完整群号，每个群只需配置一次。"),
 		field("note", "备注", "text", "仅供管理时识别，不发送给模型。"),
+		profileField(),
 		field("persona", "群人格", "textarea", "指定助手的身份、称呼和回复风格。"),
 		field("knowledge", "群背景", "textarea", "补充群内常用信息，聊天和定时任务共用。"),
-		field(nativeSearch, "DeepSeek 原生搜索", "checkbox", "支持以图搜图，开启思考后可多步搜索。两项原生工具都需要 deepseek-flash。"),
-		field(nativeRead, "DeepSeek 阅读链接", "checkbox", "读取消息里的链接。开启思考且勾选原生搜索时，不单独读链接。"),
-		field(webSearchToolName, "独立网页搜索", "checkbox", "通过 Search 接口查找网页，支持限定网站和日期。"),
-		field(webFetchToolName, "独立网页读取", "checkbox", "通过 Fetch 接口读取指定链接或独立搜索结果的正文。"),
+		field(webSearchToolName, "网页搜索", "checkbox", "DeepSeek 使用独立 Search。GPT 此项同时授权搜索、打开页面和页内查找。"),
+		field(webFetchToolName, "独立网页读取", "checkbox", "仅 DeepSeek 使用独立 Fetch。GPT 忽略此项。"),
 		field(weatherToolName, "逐日天气", "checkbox", "查询中国大陆城市或区县未来七天内的天气。"),
 		field(scheduleToolName, "定时任务管理", "checkbox", "允许全体群成员和定时任务通过 AI 查看、创建、编辑、启停和删除本群所有任务。"),
-		field("allow_attachments", "允许解析文件附件", "checkbox", "将明确交给机器人的 QQ 文件上传至 Files 服务，部分格式按页计费。"),
+		field("allow_attachments", "允许解析文件附件", "checkbox", "将 QQ 文件交给本群所选模型处理，部分格式按页计费。"),
 		field("allow_render", "允许图片渲染", "checkbox", "由模型决定是否将整篇回答排成一张图片。支持 Markdown 和数学公式，定时消息沿用本群设置。"))
 	schedules := scheduleFields()
 	return sdk.Configuration{
 		Revision: c.Revision, Values: string(val),
 		Fields: []sdk.ConfigurationField{
-			field("model_url", "模型基址", "text", "使用 HTTPS，例如 https://api.deepseek.com。"),
-			field("model_key", "模型凭据", "password", keyHint(c.ModelKey)),
-			field("clear_model_key", "清除模型凭据", "checkbox", ""),
-			field("model", "模型", "text", "填写模型 ID，例如 deepseek-flash。"),
-			field("model_protocol", "模型协议", "text", "deepseek 或 compatible。"),
-			field("reasoning_effort", "思考强度", "text", "low、high 或 max。"),
-			field("thinking", "聊天开启思考", "checkbox", "仅 DeepSeek 协议生效，包含工具调用。"),
-			field("files_url", "Files 基址", "text", "图片与附件共用。基址和凭据都留空时沿用模型服务，另填基址需提供独立凭据。"),
-			field("files_key", "Files 凭据", "password", keyHint(c.FilesKey)),
-			field("clear_files_key", "清除独立 Files 凭据", "checkbox", ""),
-			field("search_url", "Search / Fetch 基址", "text", "仅供 web_search、web_fetch 使用。与模型基址相同时，独立凭据留空可沿用模型凭据。"),
-			field("search_key", "搜索与网页读取凭据", "password", keyHint(c.SearchKey)),
-			field("clear_search_key", "清除独立搜索与网页读取凭据", "checkbox", ""),
+			models,
 			field("weather_sources", "群聊天气来源顺序", "text", "用逗号分隔，默认 uapi,open-meteo。填 uapi 可仅使用 UAPI。"),
 			field("weather_uapi_key", "UAPI 凭据（可选）", "password", keyHint(c.WeatherKey)),
 			field("clear_weather_uapi_key", "清除 UAPI 凭据", "checkbox", ""),
-			field("vision", "按 Files 协议理解图片", "checkbox", "DeepSeek 使用 deepseek-flash。文件附件解析另按群开启。"),
-			field("max_tokens", "最大生成 Token", "number", "64—65536。使用原生联网工具时适用于每一步推理，整轮累计用量可能更高。"),
+			field("max_tokens", "最大生成 Token", "number", "64—65536，每次模型请求的生成上限。"),
 			field("input_budget", "聊天输入预算（估算）", "number", fmt.Sprintf("4096—%d；每张原生图片计 4096 单位。文档正文和插图由服务端展开并计量。", maxInputBudget)),
 			field("max_rounds", "压缩前最多历史轮数", "number", fmt.Sprintf("2—%d；定时消息和普通群聊都按轮计数。", maxHistoryRounds)),
 			field("keep_rounds", "压缩保留的近期轮数", "number", "至少 1，且小于最大历史轮数。"),
@@ -104,7 +97,7 @@ func actions() []sdk.ConfigurationAction {
 		group, field("memory_json", "旧记忆 JSON", "textarea", "粘贴 LLM-Chat 的群记忆快照。群设定请在群聊配置表单填写。"),
 	}
 	return []sdk.ConfigurationAction{
-		{ID: "test_connection", Label: "测试模型连接", Confirm: "使用已保存凭据调用模型，可能产生费用。"},
+		{ID: "test_connection", Label: "测试模型连接", Confirm: "使用已保存凭据调用模型，可能产生费用。", Fields: []sdk.ConfigurationField{profileField()}},
 		{ID: "list_runs", Label: "查询最近运行", Fields: []sdk.ConfigurationField{group}},
 		{ID: "get_run", Label: "查询运行详情", Fields: []sdk.ConfigurationField{field("id", "运行 ID", "text", "从最近运行中复制。"), field("group", "QQ群号", "text", "留空时查询全部已配置群。")}},
 		{ID: "preview_import", Label: "预览旧记忆导入", Fields: history},
@@ -155,10 +148,13 @@ func (p *assistant) RunConfigurationAction(ctx context.Context, revision, action
 		}
 		return firstNonempty(p.scheduleView(s, now).Preview, "没有剩余执行时间"), nil
 	case "test_connection":
-		if err := decodeAction(input, &struct{}{}, configLimit); err != nil {
+		var a struct {
+			Profile string `json:"profile"`
+		}
+		if err := decodeAction(input, &a, configLimit); err != nil {
 			return "", err
 		}
-		return p.testConnection(ctx, c)
+		return p.testConnection(ctx, c, a.Profile)
 	case "get_run", "list_runs":
 		var arg runSelector
 		if err := decodeAction(input, &arg, configLimit); err != nil {
@@ -184,13 +180,22 @@ func (p *assistant) RunConfigurationAction(ctx context.Context, revision, action
 	}
 }
 
-func (p *assistant) testConnection(ctx context.Context, c *config) (string, error) {
+func (p *assistant) testConnection(ctx context.Context, c *config, name string) (string, error) {
+	m, ok := c.profile(name)
+	if !ok {
+		return "", errors.New("模型配置不存在")
+	}
+	if m.NeedsReview {
+		return "", errors.New("请先核对 Responses 基址并保存模型配置")
+	}
+	selected := *c
+	selected.modelProfile = m
 	p.mu.Lock()
 	if !p.open || p.config != c || p.testingConnection {
 		p.mu.Unlock()
 		return "", errors.New("连接测试正在运行或配置已变化")
 	}
-	t := &task{config: c, run: runRecord{Origin: "connection"}}
+	t := &task{config: &selected, run: runRecord{Origin: "connection"}}
 	p.testingConnection = true
 	p.wait.Add(1)
 	cancelCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -434,4 +439,36 @@ func scheduleFields() sdk.ConfigurationField {
 		input("summary", "执行状态", "readonly", "", role("subtitle")),
 		input("id", "任务 ID", "readonly", "由插件自动生成。"),
 		input("preview", "未来执行时间", "readonly", "按当前设置预览，最多 5 次。", role("subtitle"), meta("preview", "preview_schedule", "预览执行时间")))
+}
+
+func profileField() sdk.ConfigurationField {
+	f := field("profile", "模型配置", "text", "选择配置名，留空使用 default。")
+	f.Fields = []sdk.ConfigurationField{field("models", "name,model", "source", "")}
+	return f
+}
+
+func modelFields() sdk.ConfigurationField {
+	input := func(key, label, kind, hint string, meta ...sdk.ConfigurationField) sdk.ConfigurationField {
+		f := field(key, label, kind, hint)
+		f.Fields = meta
+		return f
+	}
+	def := func(v string) sdk.ConfigurationField { return field("", v, "default", "") }
+	ds := field("model_protocol", "deepseek", "when", "")
+	return listField("models", "模型配置", "配置名用于群聊选择和保留凭据，改名请重新填写凭据。切换模型后，群历史也会发给新服务。",
+		input("name", "配置名", "text", "例如 default 或 GPT 工作群。"),
+		input("model", "模型 ID", "text", "填写服务商提供的模型名称。"),
+		input("model_protocol", "模型协议", "select", "", def("responses"), field("responses", "OpenAI Responses", "option", ""), field("deepseek", "DeepSeek", "option", "")),
+		input("model_url", "模型基址", "text", "包含 API 路径，例如 https://api.openai.com/v1 或 https://api.deepseek.com。"),
+		input("model_key", "模型凭据", "password", ""),
+		input("clear_model_key", "清除模型凭据", "checkbox", ""),
+		input("vision", "图片理解", "checkbox", "文件附件另需群授权。", def("true")),
+		input("thinking", "指定思考强度", "checkbox", "关闭时 GPT 沿用服务默认值，DeepSeek 关闭思考。", def("true")),
+		input("reasoning_effort", "思考强度", "text", "GPT 可按模型支持填写 low、medium、high、xhigh、max。DeepSeek 可填 low、high、max。", def("low")),
+		input("files_url", "Files 基址", "text", "留空沿用模型基址。", ds),
+		input("files_key", "Files 凭据", "password", "基址与凭据均留空时沿用模型凭据。", ds),
+		input("clear_files_key", "清除 Files 凭据", "checkbox", "", ds),
+		input("search_url", "Search / Fetch 基址", "text", "留空使用 https://api.deepseek.com。", ds),
+		input("search_key", "搜索与网页读取凭据", "password", "与模型基址相同时可沿用模型凭据。", ds),
+		input("clear_search_key", "清除搜索凭据", "checkbox", "", ds))
 }

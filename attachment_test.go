@@ -46,7 +46,8 @@ func TestAttachmentPurpose(t *testing.T) {
 		{"script.txt", []byte("some text\x00binary contents"), "", false},
 		{"archive.zip", officeAttachmentFixture(t, "unknown.xml"), "", false},
 	} {
-		got, image, err := attachmentPurpose(tc.name, tc.data)
+		info, err := inspectAttachment(tc.name, tc.data)
+		got, image := info.purpose, info.image
 		if got != tc.purpose || image != tc.image || (err != nil) != (tc.purpose == "") {
 			t.Errorf("%s classified as (%q, %t, %v), want (%q, %t)", tc.name, got, image, err, tc.purpose, tc.image)
 		}
@@ -84,7 +85,7 @@ func TestSpreadsheetAttachmentAcceptsParsedSize(t *testing.T) {
 		}
 	})
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103", AllowAttachments: true}}
 	})
 	name := "清单.xlsx"
@@ -165,8 +166,8 @@ func TestFileAttachmentSwitchesAndHistory(t *testing.T) {
 		}
 	})
 	configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
-		f.Vision = false
+		f.Models[0].ModelKey = "simulated"
+		f.Models[0].Vision = false
 		f.Groups = []groupSettings{{ID: "103"}}
 	})
 	deliver := func(id int64, name, token string) runRecord {

@@ -16,7 +16,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	legacy := defaultConfig()
 	legacy.Groups = []groupSettings{
 		{ID: "103", Persona: "保持原样", Knowledge: "背景", Tools: "get_weather,web_fetch", AllowAttachments: true},
-		{ID: "104", Note: "另一群", Tools: "deepseek_read_url,web_search"},
+		{ID: "104", Note: "另一群", Tools: "web_search"},
 	}
 	path := filepath.Join(h.dir, "config.json")
 	raw, err := json.Marshal(legacy)
@@ -47,7 +47,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 				}
 			}
 		}
-		if !slices.Equal(fields, []string{nativeSearch, nativeRead, webSearchToolName, webFetchToolName, weatherToolName, scheduleToolName}) {
+		if !slices.Equal(fields, []string{webSearchToolName, webFetchToolName, weatherToolName, scheduleToolName}) {
 			t.Fatalf("tool checkboxes: %v", fields)
 		}
 		var values map[string]any
@@ -68,41 +68,44 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	first := rows[0].(map[string]any)
 	second := rows[1].(map[string]any)
 	if _, ok := first["tools"]; ok || first[weatherToolName] != true || first[webFetchToolName] != true || first[webSearchToolName] != false ||
-		first[nativeSearch] != false || first[nativeRead] != false || second[nativeRead] != true || second[webSearchToolName] != true {
+		first[scheduleToolName] != false || second[weatherToolName] != false || second[webFetchToolName] != false ||
+		second[scheduleToolName] != false || second[webSearchToolName] != true {
 		t.Fatalf("bad preselection: %v", rows)
 	}
-	first[nativeSearch] = true
 	if first["allow_render"] != false {
 		t.Fatal("image rendering must be opt-in")
 	}
 	first["allow_render"] = true
+	first[webSearchToolName] = true
+	first[scheduleToolName] = true
 	first[webFetchToolName] = false
 	if err := save(rev, values); err != nil {
 		t.Fatal(err)
 	}
 	before := legacy.Groups[0]
 	before.AllowRender = true
-	before.Tools = "deepseek_web_search,get_weather"
+	before.Tools = "get_weather,manage_schedule,web_search"
 	stored, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	current, err := decodeStoredConfig(stored)
-	if err != nil || !slices.Equal(current.Groups, []groupSettings{before, legacy.Groups[1]}) || strings.Contains(string(stored), `"deepseek_web_search":`) {
+	if err != nil || !slices.Equal(current.Groups, []groupSettings{before, legacy.Groups[1]}) {
 		t.Fatalf("unexpected stored groups: %v %v", current.Groups, err)
 	}
 	closeTestPlugin(t, p)
 	p = pluginForTest(t, h, nil, nil)
 	rev, values, rows = read()
 	first = rows[0].(map[string]any)
-	if first[nativeSearch] != true || first[webFetchToolName] != false || first["allow_render"] != true {
+	if first[webSearchToolName] != true || first[scheduleToolName] != true || first[webFetchToolName] != false || first["allow_render"] != true {
 		t.Fatalf("lost selection: %v", first)
 	}
-	delete(first, nativeSearch)
+	delete(first, webSearchToolName)
 	if err := save(rev, values); err == nil {
 		t.Fatal("accepted incomplete tool selection")
 	}
-	first[nativeSearch] = false
+	first[webSearchToolName] = false
+	first[scheduleToolName] = false
 	first[weatherToolName] = false
 	first["tools"] = "web_fetch"
 	if err := save(rev, values); err == nil {
@@ -130,7 +133,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 
 func TestToolCheckboxCombinations(t *testing.T) {
 	p := newAssistant()
-	names := []string{nativeSearch, nativeRead}
+	var names []string
 	for name := range p.tools {
 		names = append(names, name)
 	}

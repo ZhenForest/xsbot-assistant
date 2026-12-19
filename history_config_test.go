@@ -102,7 +102,7 @@ func TestChatUsesConfiguredHistoryAndSummaryBudgets(t *testing.T) {
 		}
 	})
 	cfg := configureTest(t, p, func(f *configForm) {
-		f.ModelKey = "simulated"
+		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103", Tools: "web_search"}}
 		f.InputBudget, f.MaxTokens = 393216, 4096
 		f.MaxRounds, f.KeepRounds, f.SummaryTokens = 1000, 100, 32768
