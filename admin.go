@@ -56,7 +56,7 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 		field(webFetchToolName, "独立网页读取", "checkbox", "仅 DeepSeek 使用独立 Fetch。GPT 忽略此项。"),
 		field(weatherToolName, "逐日天气", "checkbox", "查询中国大陆城市或区县未来七天内的天气。"),
 		field(scheduleToolName, "定时任务管理", "checkbox", "允许全体群成员和定时任务通过 AI 查看、创建、编辑、启停和删除本群所有任务。"),
-		field("allow_attachments", "允许解析文件附件", "checkbox", "将 QQ 文件交给本群所选模型处理，部分格式按页计费。"),
+		field("allow_attachments", "允许解析文件附件", "checkbox", "将 QQ 文件交给本群所选模型处理。GPT 可读多份文件，视频和较大音频需临时上传至模型服务。"),
 		field("allow_render", "允许图片渲染", "checkbox", "由模型决定是否将整篇回答排成一张图片。支持 Markdown 和数学公式，定时消息沿用本群设置。"))
 	schedules := scheduleFields()
 	return sdk.Configuration{
@@ -67,7 +67,7 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 			field("weather_uapi_key", "UAPI 凭据（可选）", "password", keyHint(c.WeatherKey)),
 			field("clear_weather_uapi_key", "清除 UAPI 凭据", "checkbox", ""),
 			field("max_tokens", "最大生成 Token", "number", "64—65536，每次模型请求的生成上限。"),
-			field("input_budget", "聊天输入预算（估算）", "number", fmt.Sprintf("4096—%d；每张原生图片计 4096 单位。文档正文和插图由服务端展开并计量。", maxInputBudget)),
+			field("input_budget", "聊天输入预算（估算）", "number", fmt.Sprintf("4096—%d；DeepSeek 每张原生图片计 4096 单位。GPT 媒体和文档由服务端展开并计量。", maxInputBudget)),
 			field("max_rounds", "压缩前最多历史轮数", "number", fmt.Sprintf("2—%d；定时消息和普通群聊都按轮计数。", maxHistoryRounds)),
 			field("keep_rounds", "压缩保留的近期轮数", "number", "至少 1，且小于最大历史轮数。"),
 			field("summary_tokens", "摘要最大输出 Token", "number", fmt.Sprintf("64—%d；用于历史摘要，可以独立于聊天回复设置。", maxSummaryTokens)),

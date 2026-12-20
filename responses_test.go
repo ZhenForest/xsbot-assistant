@@ -203,10 +203,9 @@ func TestResponsesNativeFileTypes(t *testing.T) {
 		{"note.txt", []byte("test"), "text/plain"},
 		{"data.csv", []byte("a,b\n1,2"), "text/csv"},
 	} {
-		info, err := inspectAttachment(tc.name, tc.data)
-		mime := info.mime
-		if err != nil || !strings.HasSuffix(tc.name, info.ext) || info.ext == "" || !strings.HasSuffix(mime, tc.mime) {
-			t.Errorf("%s: %s %s %v", tc.name, info.ext, mime, err)
+		name, mime := responseDocument(tc.name, tc.data)
+		if name != tc.name || !strings.HasSuffix(mime, tc.mime) {
+			t.Errorf("%s: %s %s", tc.name, name, mime)
 		}
 	}
 }
@@ -218,7 +217,7 @@ func TestResponsesRejectPartialAndUnauthorized(t *testing.T) {
 		`{"status":"completed","output":[{"type":"web_search_call","action":{"type":"search"}}]}`,
 		`{"status":"completed","output":[{"type":"function_call","status":"in_progress"}]}`,
 	} {
-		if _, err := parseResponses(strings.NewReader(raw), false, &usage{}); err == nil {
+		if _, err := parseResponses(strings.NewReader(raw), false, false, &usage{}); err == nil {
 			t.Error("accepted", raw)
 		}
 	}
@@ -259,7 +258,7 @@ func TestResponsesHistoryLimitsAndPrivateData(t *testing.T) {
 	e.Reasoning.Steps[0].Text = &private
 	g := groupSettings{Tools: "get_weather,web_fetch"}
 	msgs := p.messagesFor(&task{config: &c}, g, memoryFile{Entries: []memoryEntry{e}}, []memoryPart{{Type: "text", Text: "next"}})
-	input, err := responsesInput(msgs)
+	input, _, err := responsesInput(msgs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,12 +272,12 @@ func TestResponsesHistoryLimitsAndPrivateData(t *testing.T) {
 		t.Error("authorized pair not replayed")
 	}
 	var pics []modelMessage
-	for range 9 {
-		pics = append(pics, modelMessage{Role: "user", Content: []modelPart{{Type: "file", File: "data:image/png;base64,abc"}}})
+	for range responsesImageCount + 1 {
+		pics = append(pics, modelMessage{Role: "user", Content: []responsePart{{Type: "input_image", ImageURL: "data:image/png;base64,abc"}}})
 	}
-	boundHistoryMedia(pics, true)
+	boundResponsesHistory(pics, true)
 	_, n := inputSize(pics)
-	if n != 8 || pics[0].Content.([]modelPart)[0].Type != "text" || pics[8].Content.([]modelPart)[0].Type != "file" {
+	if n != responsesImageCount || pics[0].Content.([]responsePart)[0].Type != "input_text" || pics[responsesImageCount].Content.([]responsePart)[0].Type != "input_image" {
 		t.Fatal("current image displaced by old history")
 	}
 }
@@ -326,7 +325,7 @@ func TestResponsesStopsAtCompletedEvent(t *testing.T) {
 	defer writer.Close()
 	done := make(chan error, 1)
 	go func() {
-		reply, err := parseResponses(reader, false, &usage{})
+		reply, err := parseResponses(reader, false, false, &usage{})
 		if err == nil && (reply.Text == nil || *reply.Text != "done") {
 			err = fmt.Errorf("final answer missing")
 		}

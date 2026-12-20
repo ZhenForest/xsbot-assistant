@@ -18,7 +18,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.7.2",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.8.0",
 	Description: "群聊、图片回复、工具调用与定时群消息",
 }
 
@@ -46,6 +46,7 @@ type task struct {
 	enqueued         time.Time
 	cancel           context.CancelFunc
 	toolResults      map[string]savedToolResult
+	responseUploads  []string
 	webSources       []webSource
 }
 
@@ -238,10 +239,6 @@ func (p *assistant) deliver(m sdk.Message, source *schedule, planned *runRecord)
 		sender = "定时任务 scheduled_task/" + source.ID
 		scheduleRevision = source.Revision
 	}
-	parts, err := chatInput(m, now, sender)
-	if err != nil {
-		return sdk.DeliveryResult{Reason: err.Error()}
-	}
 	messageAt, _ := messageTime(m)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -250,6 +247,10 @@ func (p *assistant) deliver(m sdk.Message, source *schedule, planned *runRecord)
 	}
 	if _, ok := p.config.group(group); !ok {
 		return sdk.DeliveryResult{Reason: "group_unconfigured"}
+	}
+	parts, err := chatInput(m, now, sender, p.config.forGroup(group).Protocol)
+	if err != nil {
+		return sdk.DeliveryResult{Reason: err.Error()}
 	}
 	if source != nil && !p.config.scheduleActive(source.ID, source.Revision) {
 		return sdk.DeliveryResult{Reason: "schedule_inactive"}

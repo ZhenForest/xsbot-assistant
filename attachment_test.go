@@ -46,7 +46,7 @@ func TestAttachmentPurpose(t *testing.T) {
 		{"script.txt", []byte("some text\x00binary contents"), "", false},
 		{"archive.zip", officeAttachmentFixture(t, "unknown.xml"), "", false},
 	} {
-		info, err := inspectAttachment(tc.name, tc.data)
+		info, err := inspectDeepSeekAttachment(tc.name, tc.data)
 		got, image := info.purpose, info.image
 		if got != tc.purpose || image != tc.image || (err != nil) != (tc.purpose == "") {
 			t.Errorf("%s classified as (%q, %t, %v), want (%q, %t)", tc.name, got, image, err, tc.purpose, tc.image)

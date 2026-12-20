@@ -16,13 +16,14 @@ import (
 )
 
 const memorySummaryLimit = 256 << 10
+const maxUserParts = 540 + responsesImageCount // QQ text and quote markers plus native pictures
 
 type memoryPart struct {
-	Payload  string `json:"-"`
-	Filename string `json:"-"`
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	Mark     string `json:"image_mark,omitempty"`
+	Payload string        `json:"-"`
+	Input   *responsePart `json:"-"`
+	Type    string        `json:"type"`
+	Text    string        `json:"text,omitempty"`
+	Mark    string        `json:"image_mark,omitempty"`
 }
 
 type memoryEntry struct {
@@ -122,7 +123,7 @@ func validMemory(m memoryFile) bool {
 				return false
 			}
 		case "chat":
-			if len(e.User) == 0 || len(e.User) > 540 || e.Reasoning != nil && !e.Reasoning.valid(false) ||
+			if len(e.User) == 0 || len(e.User) > maxUserParts || e.Reasoning != nil && !e.Reasoning.valid(false) ||
 				e.Web != nil && (e.Reasoning != nil || !e.Web.valid()) {
 				return false
 			}
@@ -143,7 +144,7 @@ func validMemory(m memoryFile) bool {
 					return false
 				}
 			}
-			if textSize > 64<<10 || images > 8 {
+			if textSize > 64<<10 || images > responsesImageCount {
 				return false
 			}
 		default:
@@ -415,7 +416,7 @@ func (p *assistant) messagesFor(t *task, g groupSettings, m memoryFile, current 
 		messages = append(messages, modelMessage{Role: "user", Content: p.modelContent(t, current, true)})
 	}
 	if t.config.Protocol == "responses" {
-		boundHistoryMedia(messages, len(current) > 0)
+		boundResponsesHistory(messages, len(current) > 0)
 	}
 	return messages
 }
@@ -440,12 +441,19 @@ func inputSize(messages []modelMessage) (int, int) {
 			if content != nil {
 				units += utf8.RuneCountInString(*content)
 			}
+		case []responsePart:
+			for _, part := range content {
+				units += 8 + utf8.RuneCountInString(part.Text) + len(part.Filename)
+				if part.Type == "input_image" {
+					images++
+				}
+			}
 		case []modelPart:
 			for _, part := range content {
 				if part.Type == "file" {
 					if part.Document {
 						// The provider expands the document after receiving the request.
-						units += 8 + len(part.Filename)
+						units += 8
 					} else {
 						units += 4096
 						images++
@@ -459,14 +467,17 @@ func inputSize(messages []modelMessage) (int, int) {
 	return units, images
 }
 
-func fitsInput(messages []modelMessage, budget int) bool {
+func (c *config) fitsInput(messages []modelMessage) bool {
 	units, images := inputSize(messages)
-	return units <= budget && images <= 8
+	if c.Protocol == "responses" {
+		return units <= c.InputBudget && images <= responsesImageCount
+	}
+	return units <= c.InputBudget && images <= deepSeekImageCount
 }
 
 func (p *assistant) compress(ctx context.Context, t *task, g groupSettings, m memoryFile, current []memoryPart) (memoryFile, error) {
 	c := t.config
-	for len(m.Entries) >= c.MaxRounds || !fitsInput(p.messagesFor(t, g, m, current), c.InputBudget) {
+	for len(m.Entries) >= c.MaxRounds || !c.fitsInput(p.messagesFor(t, g, m, current)) {
 		older := len(m.Entries) - c.KeepRounds
 		if older <= 0 || t.run.Usage.Model >= 3 {
 			if i := slices.IndexFunc(m.Entries, func(e memoryEntry) bool { return e.Web != nil }); i >= 0 {
@@ -476,7 +487,7 @@ func (p *assistant) compress(ctx context.Context, t *task, g groupSettings, m me
 			return m, errors.New("input_budget_exhausted")
 		}
 		batch := sort.Search(older, func(i int) bool {
-			return !fitsInput(p.summaryMessages(t, m, i+1), c.InputBudget)
+			return !c.fitsInput(p.summaryMessages(t, m, i+1))
 		})
 		if batch == 0 {
 			return m, errors.New("summary_input_too_large")

@@ -15,9 +15,9 @@ import (
 
 // Only the current tool turn replays opaque output items. Later turns rebuild
 // authorized function pairs from ordinary memory, without provider item IDs.
-func responsesInput(msgs []modelMessage) ([]any, error) {
+func responsesInput(msgs []modelMessage) ([]any, bool, error) {
 	var input []any
-	inlineBytes := 0
+	video := false
 	for _, m := range msgs {
 		if len(m.Items) > 0 {
 			for _, raw := range m.Items {
@@ -35,37 +35,21 @@ func responsesInput(msgs []modelMessage) ([]any, error) {
 			}
 			continue
 		}
-		content := m.Content
-		if parts, ok := content.([]modelPart); ok {
-			blocks := make([]any, 0, len(parts))
-			for _, part := range parts {
-				switch part.Type {
-				case "text":
-					blocks = append(blocks, map[string]string{"type": "input_text", "text": part.Text})
-				case "file":
-					inlineBytes += len(part.File)
-					if inlineBytes > maxInlineBytes {
-						return nil, errors.New("media_too_large")
-					}
-					if part.Document {
-						blocks = append(blocks, map[string]string{"type": "input_file", "filename": part.Filename, "file_data": part.File})
-					} else {
-						blocks = append(blocks, map[string]string{"type": "input_image", "image_url": part.File, "detail": "auto"})
-					}
-				default:
-					return nil, errors.New("invalid_input_part")
-				}
-			}
-			content = blocks
+		switch parts := m.Content.(type) {
+		case []responsePart:
+			video = video || slices.ContainsFunc(parts, func(part responsePart) bool { return part.Type == "input_video_reference" })
+		case string, *string:
+		default:
+			return nil, false, errors.New("invalid_input_part")
 		}
-		input = append(input, map[string]any{"role": m.Role, "content": content})
+		input = append(input, map[string]any{"role": m.Role, "content": m.Content})
 	}
-	return input, nil
+	return input, video, nil
 }
 
 func (p *assistant) completeResponses(ctx context.Context, t *task, msgs []modelMessage, tools []modelTool, maxTokens int) (modelReply, error) {
 	c := t.config
-	input, err := responsesInput(msgs)
+	input, video, err := responsesInput(msgs)
 	if err != nil {
 		return modelReply{}, err
 	}
@@ -75,6 +59,9 @@ func (p *assistant) completeResponses(ctx context.Context, t *task, msgs []model
 	}
 	var declarations []any
 	hosted := false
+	if video {
+		declarations = append(declarations, map[string]string{"type": "video_read", "execution": "server"})
+	}
 	for _, tool := range tools {
 		if tool.Type == "web_search" {
 			hosted = true
@@ -92,6 +79,9 @@ func (p *assistant) completeResponses(ctx context.Context, t *task, msgs []model
 	if err != nil {
 		return modelReply{}, errors.New("request_invalid")
 	}
+	if len(data) > responsesRequestBytes {
+		return modelReply{}, errors.New("media_too_large")
+	}
 	if err = p.checkTask(ctx, t); err != nil {
 		return modelReply{}, err
 	}
@@ -101,7 +91,7 @@ func (p *assistant) completeResponses(ctx context.Context, t *task, msgs []model
 		return modelReply{}, err
 	}
 	defer body.Close()
-	reply, err := parseResponses(body, hosted, &t.run.Usage)
+	reply, err := parseResponses(body, hosted, video, &t.run.Usage)
 	if ctx.Err() != nil {
 		return modelReply{}, ctx.Err()
 	}
@@ -129,6 +119,7 @@ type responseItem struct {
 	Name      string `json:"name"`
 	CallID    string `json:"call_id"`
 	Arguments string `json:"arguments"`
+	Execution string `json:"execution"`
 	Action    struct {
 		Type string `json:"type"`
 	} `json:"action"`
@@ -197,7 +188,7 @@ func completedEnvelope(body io.Reader) (responseEnvelope, error) {
 	return res, errors.New("response_interrupted")
 }
 
-func parseResponses(raw io.Reader, hosted bool, u *usage) (modelReply, error) {
+func parseResponses(raw io.Reader, hosted, video bool, u *usage) (modelReply, error) {
 	var r modelReply
 	res, err := completedEnvelope(raw)
 	if err != nil {
@@ -223,6 +214,10 @@ func parseResponses(raw io.Reader, hosted bool, u *usage) (modelReply, error) {
 		}
 		switch v.Type {
 		case "reasoning": // returned unchanged to the same provider during this turn
+		case "video_read_call", "video_read_call_output":
+			if !video || v.Execution == "client" {
+				return r, errors.New("unexpected_video_read")
+			}
 		case "web_search_call":
 			if !hosted {
 				return r, errors.New("unexpected_web_search")

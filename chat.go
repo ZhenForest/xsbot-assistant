@@ -46,18 +46,22 @@ func nameOf(s sdk.Sender) string {
 
 // Capture only the bounded, directly usable portion of a delivery. Strings
 // and resource tokens are copied as values; SDK metadata trees are discarded.
-func chatInput(m sdk.Message, now time.Time, sender string) ([]chatPart, error) {
-	if len(m.Segments) > 256 {
+func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPart, error) {
+	maxImages, maxSegments, maxTokens := deepSeekImageCount, 256, 64<<10
+	if protocol == "responses" {
+		maxImages, maxSegments, maxTokens = responsesImageCount, 256+responsesImageCount, 1<<20
+	}
+	if len(m.Segments) > maxSegments {
 		return nil, errors.New("input_too_large")
 	}
 	parts := []chatPart{{text: "[发言者：" + sender + "]\n"}}
-	var segs, text, images, tokensSize int
+	var segs, text, tokensSize, images int
 	var triggers, hasQuestion, hasAttachment, hasQuotedContent bool
 	var add func(sdk.Segment, bool) error
 	add = func(s sdk.Segment, quoted bool) error {
 		segs++
 		text += len(s.Text) + len(s.Payload)
-		if segs > 256 || text > 64<<10 {
+		if segs > maxSegments || text > 64<<10 {
 			return errors.New("input_too_large")
 		}
 		switch s.Kind {
@@ -77,7 +81,7 @@ func chatInput(m sdk.Message, now time.Time, sender string) ([]chatPart, error) 
 				token = s.Resource.Token
 				tokensSize += len(token)
 			}
-			if images > 8 || tokensSize > 64<<10 {
+			if images > maxImages || tokensSize > maxTokens {
 				return errors.New("image_budget_exhausted")
 			}
 			parts = append(parts, chatPart{image: true, token: strings.Clone(token)})
@@ -118,7 +122,7 @@ func chatInput(m sdk.Message, now time.Time, sender string) ([]chatPart, error) 
 			}
 			attachment := captureAttachment(s)
 			tokensSize += len(attachment.token)
-			if tokensSize > 64<<10 {
+			if tokensSize > maxTokens {
 				return errors.New("input_too_large")
 			}
 			parts = append(parts, chatPart{attachment: &attachment})
@@ -150,8 +154,11 @@ func chatInput(m sdk.Message, now time.Time, sender string) ([]chatPart, error) 
 	total := 0
 	for _, part := range parts {
 		total += len(part.text)
+		if part.attachment != nil {
+			total += len(attachmentLabel(part.attachment.name))
+		}
 	}
-	if total > 64<<10 {
+	if total > 64<<10 || len(parts) > maxUserParts {
 		return nil, errors.New("input_too_large")
 	}
 	return parts, nil
@@ -222,6 +229,7 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 	if t.config.ModelKey == "" && t.run.LegacyAnswer == "" {
 		return nil, "model", errors.New("credential_missing")
 	}
+	defer p.releaseResponseMedia(t)
 	current, phase, err := p.prepareChatParts(ctx, t, g)
 	if err != nil {
 		return nil, phase, err
@@ -277,7 +285,9 @@ func (p *assistant) chatFailure(ctx context.Context, t *task, phase string, err 
 		return
 	}
 	text := "暂时无法完成这次回复。管理员可在插件管理页查看原因。"
-	if phase == "media" {
+	if err.Error() == "animated_gif" {
+		text = attachmentFailureText(err)
+	} else if phase == "media" {
 		text = "这次无法读取或理解图片。请重新发送图片，或请管理员查看媒体设置。"
 	} else if phase == "attachment" {
 		text = attachmentFailureText(err)
@@ -300,7 +310,7 @@ type chatAnswer struct {
 func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelMessage, tools []modelTool) (chatAnswer, string, error) {
 	reasoning := &rememberedReasoning{Provider: t.config.historyProvider()}
 	for t.run.Usage.Model < 4 {
-		if !fitsInput(messages, t.config.InputBudget) {
+		if !t.config.fitsInput(messages) {
 			return chatAnswer{}, "model", errors.New("input_budget_exhausted")
 		}
 		reply, err := p.complete(ctx, t, messages, tools, t.config.MaxTokens)

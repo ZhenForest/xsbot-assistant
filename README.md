@@ -2,7 +2,7 @@
 
 xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件。每个群可选择 DeepSeek 或 OpenAI Responses API 模型，支持 Markdown 和数学公式图片回复、图片理解、文件附件问答、天气、网页搜索、正文读取和定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
 
-## 构建 0.7.2
+## 构建 0.8.0
 
 准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `ca77e91cffec76560ebf693e2d8115c0318b21b6`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
 
@@ -120,6 +120,7 @@ go vet -mod=vendor ./examples/xsbot-assistant
 
 ## 从旧版升级
 
+- 0.8.0 独立处理 Responses 输入，支持同轮多份文件和作为文件发送的音视频。原配置可直接沿用。若回退到 0.7.2，先备份最新数据，检查群记忆中是否有单轮超过 8 张普通图片或 540 个用户内容段的记录，旧版无法读取这类记录。
 - 0.7.2 修复了定时天气播报可能附带一串历史链接的问题。插件向模型回传历史回答时保留原文，不再拼接来源列表。新问答不再单独写入 `sources`。旧群记忆和待重试记录可直接沿用，原文中的网址和 GPT 网页引用仍会保留。
 - 0.7.1 修复了启用「网页搜索」后部分中转站因不支持 `max_tool_calls` 而拒绝普通聊天请求的问题。从 0.7.0 升级时可沿用已有配置、群记忆和定时任务。
 - 升级到 0.7.0 前备份配置、群记忆和运行台账，升级后重新打开配置页。旧单模型配置迁移为 `default`。旧 `compatible` 配置会暂停，首次保存前请核对服务是否支持 Responses、基址及密钥。保存模型列表后回退需要恢复与旧版匹配的配置和台账，并核对定时任务进度。
@@ -157,11 +158,16 @@ GPT 的网页引用会保留链接，有引用标注时发送文字。DeepSeek �
 
 Core Rule 放行后，直接 @ 机器人并发送正文、QQ 黄脸或图片即可触发回复。只 @ 并引用一条有内容的消息也可触发。只有空白 @ 时保持静默。
 
-「允许解析文件附件」默认关闭，按群启用。可以回复一条文件消息并直接 @ 机器人，也可以在同一条消息里直接 @ 机器人并发送附件。一次读取一份附件，省略问题时，由群人格和对话语境决定如何回应。原件上限为 20 MiB，并受 Core 媒体配置限制。
+「允许解析文件附件」默认关闭，按群启用。可以回复一条文件消息并直接 @ 机器人，也可以在同一条消息里直接 @ 机器人并发送附件。没有附带问题时，由群人格和对话语境决定如何回应。原件只在当轮提交，需要追问原文时请重新引用。QQ 原生语音和视频消息只显示未读取提示。Core 的单资源上限默认为 20 MiB，实际可用大小还受模型、服务商和请求期限限制。
 
-**GPT** 通过 [Responses 文件输入](https://developers.openai.com/api/docs/guides/file-inputs) 发送 PDF、Word、PPT、Excel、CSV、TSV、纯文本和代码等文件。图片及图片类附件使用 `input_image`。文件只在当轮提交，跟进原文时请重新引用。单次请求内嵌媒体编码后合计最多 40 MiB。工具续答可能重复传输。阅读 Office 内嵌图表时建议提供 PDF。实际支持范围取决于模型和服务商。
+**GPT** 按顺序读取当前消息和一层引用中的多份文件。工具续答可能重复传输本轮输入。
 
-**DeepSeek** 按以下方式处理附件。
+- [文档](https://developers.openai.com/api/docs/guides/file-inputs)通过 `input_file` 发送。支持 PDF、Office、RTF、ODT、Pages、Keynote、CSV、TSV、IIF、代码、邮件、字幕等。[格式映射](responses_formats.go)保留已识别文件的后缀和 MIME 类型。单个文档小于 50 MB，文档合计最多 50 MB。阅读 Office 内嵌图表时建议提供 PDF。
+- [图片](https://developers.openai.com/api/docs/guides/images-vision)通过 `input_image` 发送，支持 JPEG、PNG、WebP 和静态 GIF。每次最多 1500 张，整个请求体最多 512 MB。图片文件也需要开启图片理解。
+- [音频](https://developers.openai.com/api/docs/guides/audio-understanding)和[视频](https://developers.openai.com/api/docs/guides/tools-video-understanding)须作为 QQ 文件发送，并选择支持相应输入的模型和服务。音频使用 `input_audio`，支持 WAV、MP3、M4A、音频 WebM、OGG 和 PCM。原始 PCM 采用单声道、有符号 16 位小端格式，文件名末尾标明采样率，如 `voice.16000.pcm`。视频还需图片理解，建议使用 MP4，模型通过托管的 `video_read` 读取。
+- 视频和内嵌后超过 50 MiB 的非 PCM 音频会临时上传至模型基址下的 `/files`，沿用模型凭据。插件请求 1 小时后过期，问答结束时尝试删除。请确认服务支持这些接口和过期策略。
+
+**DeepSeek** 每轮读取一份文件，原件最多 20 MiB。普通图片和图片附件共用 8 张名额，每边最多 8192 像素。
 
 | 文件 | 处理方式 |
 | --- | --- |

@@ -122,7 +122,7 @@ func TestGroupPromptAndQuotedInput(t *testing.T) {
 	g := groupSettings{Persona: "用短句", Knowledge: "高中同学", Tools: "get_weather"}
 	msg := groupMessage(3, "")
 	msg.Segments = []sdk.Segment{{Kind: sdk.Reply, QuoteStatus: sdk.QuoteReady, Quoted: &sdk.Message{Sender: sdk.Sender{ID: 99}, Segments: []sdk.Segment{{Kind: sdk.Text, Text: "上次的问题"}}}}}
-	parts, err := chatInput(msg, time.Now(), nameOf(msg.Sender))
+	parts, err := chatInput(msg, time.Now(), nameOf(msg.Sender), c.Protocol)
 	if err != nil {
 		t.Fatal(err)
 	}
