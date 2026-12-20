@@ -90,12 +90,40 @@ func historyStep(names ...string) reasoningStep {
 }
 
 func historyEntry(at time.Time, steps ...reasoningStep) memoryEntry {
-	e := memoryEntry{ID: newID(), Kind: "chat", User: []memoryPart{{Type: "text", Text: "question"}}, Assistant: "answer", Confirmed: at, Sources: "https://example.org/old"}
+	e := memoryEntry{ID: newID(), Kind: "chat", User: []memoryPart{{Type: "text", Text: "question"}}, Assistant: "answer", Confirmed: at, LegacySources: "https://example.org/old"}
 	if len(steps) > 0 {
 		final := "final reasoning"
 		e.Reasoning = &rememberedReasoning{Provider: defaultConfig().historyProvider(), Steps: steps, Final: &final}
 	}
 	return e
+}
+
+func TestLegacyWeatherHistoryKeepsOriginalAnswer(t *testing.T) {
+	p := newAssistant()
+	c := defaultConfig()
+	g := groupSettings{Tools: weatherToolName}
+	current := []memoryPart{{Type: "text", Text: "再查一次天气"}}
+	for _, mode := range []string{"same", "previous-profile", "no-trace", "responses"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := c
+			e := historyEntry(p.now(), historyStep(weatherToolName))
+			e.Assistant = "多云，原文 https://example.org/report"
+			switch mode {
+			case "previous-profile":
+				e.Reasoning.Provider = stableID("old-profile")
+			case "no-trace":
+				e.Reasoning = nil
+			case "responses":
+				cfg.modelProfile = relayProfile()
+			}
+			m := memoryFile{Entries: []memoryEntry{e}}
+			msgs := p.messagesFor(&task{config: &cfg}, g, m, current)
+			answer := msgs[len(msgs)-2]
+			if answer.Role != "assistant" || answer.Content != e.Assistant || (answer.Reasoning != nil) != (mode == "same") {
+				t.Fatalf("unexpected history answer: %+v", answer)
+			}
+		})
+	}
 }
 
 func TestToolMemoryTimeAndScope(t *testing.T) {
@@ -253,7 +281,7 @@ func TestExpiredToolReplayBeforeBudgetAndAfterRestart(t *testing.T) {
 		if len(msg) != 6 || msg[2].Reasoning == nil || *msg[2].Reasoning != "retained reasoning" ||
 			len(msg[2].Calls) != 1 || msg[2].Calls[0].ID != msg[3].CallID || msg[3].Role != "tool" || msg[3].Content != expiredToolResult ||
 			msg[4].Reasoning == nil || *msg[4].Reasoning != "final reasoning" || msg[4].Content != "answer" ||
-			bytes.Contains(body, []byte("payload")) || bytes.Contains(body, []byte(entry.Sources)) {
+			bytes.Contains(body, []byte("payload")) || bytes.Contains(body, []byte(entry.LegacySources)) {
 			t.Errorf("bad replay: %s", body)
 		}
 		return modelText("follow up"), nil
@@ -271,7 +299,7 @@ func TestExpiredToolReplayBeforeBudgetAndAfterRestart(t *testing.T) {
 	}
 	saved, after, err := p.readMemory(target)
 	backup, _ := os.ReadFile(p.memoryPath(target) + ".bak")
-	if err != nil || len(saved.Entries) != 2 || saved.Entries[0].Sources != entry.Sources || !bytes.Equal(backup, before) || bytes.Contains(after, []byte("payload")) {
+	if err != nil || len(saved.Entries) != 2 || saved.Entries[0].LegacySources != entry.LegacySources || !bytes.Equal(backup, before) || bytes.Contains(after, []byte("payload")) {
 		t.Fatal("bad commit or backup")
 	}
 	t.Logf("tool content bytes before %d, after %d", len(raw), len(expiredToolResult))

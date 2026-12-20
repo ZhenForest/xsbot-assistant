@@ -356,8 +356,8 @@ func TestScheduleRetryLedgerBudget(t *testing.T) {
 		t.Fatal("lost retry", err)
 	}
 	got := l.Runs[0].Pending.Entry
-	if got.Web != nil || got.Assistant != entry.Assistant || got.Sources != entry.Sources {
-		t.Fatal("did not preserve visible reply and sources")
+	if got.Web != nil || got.Assistant != entry.Assistant || got.LegacySources != entry.LegacySources {
+		t.Fatal("did not preserve visible reply and legacy metadata")
 	}
 }
 

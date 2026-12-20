@@ -56,7 +56,6 @@ type modelReply struct {
 	Calls     []toolCall
 	Finish    string
 	Items     []json.RawMessage
-	Links     []string
 }
 
 func (c modelProfile) reasoningProvider() string {

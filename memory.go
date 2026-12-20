@@ -26,14 +26,14 @@ type memoryPart struct {
 }
 
 type memoryEntry struct {
-	ID        string               `json:"id"`
-	Kind      string               `json:"kind"`
-	User      []memoryPart         `json:"user,omitempty"`
-	Assistant string               `json:"assistant"`
-	Sources   string               `json:"sources,omitempty"`
-	Confirmed time.Time            `json:"confirmed_at,omitzero"`
-	Reasoning *rememberedReasoning `json:"reasoning,omitempty"`
-	Web       *webHistory          `json:"native_web,omitempty"`
+	ID            string               `json:"id"`
+	Kind          string               `json:"kind"`
+	User          []memoryPart         `json:"user,omitempty"`
+	Assistant     string               `json:"assistant"`
+	LegacySources string               `json:"sources,omitempty"` // Pre-0.7.2 metadata. Never replay as assistant text.
+	Confirmed     time.Time            `json:"confirmed_at,omitzero"`
+	Reasoning     *rememberedReasoning `json:"reasoning,omitempty"`
+	Web           *webHistory          `json:"native_web,omitempty"`
 }
 
 // The SDK rejects JSON null inside stored documents. Keep the original
@@ -112,7 +112,7 @@ func validMemory(m memoryFile) bool {
 	}
 	ids := map[string]bool{}
 	for _, e := range m.Entries {
-		if !opaqueID(e.ID) || ids[e.ID] || strings.TrimSpace(e.Assistant) == "" || len(e.Assistant) > 64<<10 || len(e.Sources) > 2<<10 {
+		if !opaqueID(e.ID) || ids[e.ID] || strings.TrimSpace(e.Assistant) == "" || len(e.Assistant) > 64<<10 || len(e.LegacySources) > 2<<10 {
 			return false
 		}
 		ids[e.ID] = true
@@ -372,6 +372,7 @@ func (p *assistant) messagesFor(t *task, g groupSettings, m memoryFile, current 
 			continue
 		}
 		messages = append(messages, modelMessage{Role: "user", Content: p.modelContent(t, e.User, false)})
+		answer := modelMessage{Role: "assistant", Content: e.Assistant}
 		trace := e.Reasoning
 		if trace != nil && len(allowed) > 0 && len(current) > 0 {
 			private := trace.Provider == provider && provider != ""
@@ -405,15 +406,10 @@ func (p *assistant) messagesFor(t *task, g groupSettings, m memoryFile, current 
 				messages = append(messages, results...)
 			}
 			if private {
-				messages = append(messages, modelMessage{Role: "assistant", Content: e.Assistant, Reasoning: trace.Final})
-				continue
+				answer.Reasoning = trace.Final
 			}
 		}
-		answer := e.Assistant
-		if e.Sources != "" && len(current) != 0 {
-			answer += "\n[历史相关链接，可能包含未核实的搜索候选]\n" + e.Sources
-		}
-		messages = append(messages, modelMessage{Role: "assistant", Content: answer})
+		messages = append(messages, answer)
 	}
 	if len(current) > 0 {
 		messages = append(messages, modelMessage{Role: "user", Content: p.modelContent(t, current, true)})

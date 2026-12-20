@@ -305,8 +305,8 @@ func (p *assistant) putRun(r runRecord) error {
 	}
 	err = p.writeLedger(r.Group, l)
 	if errors.Is(err, errStateTooLarge) && r.Pending != nil {
-		// A single native web trace can fill the ledger. Keep the visible turn,
-		// sources and summary so the send can still be retried after restart.
+		// A single native web trace can fill the ledger. Keep the visible turn
+		// and summary so the send can still be retried after restart.
 		r.Pending.Entry.Web, r.Pending.Entry.Reasoning = nil, nil
 		p.host.Log("WARN", "retry_trace_too_large "+r.ID)
 		err = p.writeLedger(r.Group, l)

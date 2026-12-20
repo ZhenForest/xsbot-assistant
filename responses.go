@@ -215,6 +215,7 @@ func parseResponses(raw io.Reader, hosted bool, u *usage) (modelReply, error) {
 	u.Input += res.Usage.Input
 	u.Output += res.Usage.Output
 	var answer []string
+	hasCitation := false
 	for _, item := range res.Output {
 		var v responseItem
 		if json.Unmarshal(item, &v) != nil {
@@ -265,7 +266,7 @@ func parseResponses(raw io.Reader, hosted bool, u *usage) (modelReply, error) {
 					if !ok {
 						continue
 					}
-					r.Links = appendReplySource(r.Links, link)
+					hasCitation = true
 					if !strings.Contains(text, link) {
 						runes := []rune(text)
 						i := a.End
@@ -286,7 +287,7 @@ func parseResponses(raw io.Reader, hosted bool, u *usage) (modelReply, error) {
 		r.Items = res.Output
 	} else {
 		text := strings.TrimSpace(strings.Join(answer, "\n"))
-		if len(r.Links) > 0 && (strings.HasPrefix(text, renderMarker+"\n") || strings.HasPrefix(text, renderMarker+"\r\n")) {
+		if hasCitation && (strings.HasPrefix(text, renderMarker+"\n") || strings.HasPrefix(text, renderMarker+"\r\n")) {
 			text = strings.TrimSpace(strings.TrimPrefix(text, renderMarker))
 		}
 		r.Text = &text

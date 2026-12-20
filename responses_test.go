@@ -94,7 +94,7 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 		body := string(data)
 		n := calls.Add(1)
 		if n == 3 {
-			if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer ds-test" || strings.Contains(body, "opaque-private") || !strings.Contains(body, "weather-one") || !strings.Contains(body, "first answer") {
+			if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer ds-test" || strings.Contains(body, "opaque-private") || !strings.Contains(body, "weather-one") || !strings.Contains(body, "first answer") || strings.Count(body, "https://docs.example/info") != 1 {
 				t.Error("cross-profile history", body)
 			}
 			return modelText("second answer"), nil
@@ -131,7 +131,7 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 		t.Fatal(first)
 	}
 	_, raw, err := p.readMemory(groupMessage(1, "").Ref.Target)
-	if err != nil || bytes.Contains(raw, []byte("opaque-private")) || !bytes.Contains(raw, []byte("https://docs.example/info")) || !strings.Contains(h.messages()[0][1].Text, "https://docs.example/info") {
+	if err != nil || bytes.Contains(raw, []byte("opaque-private")) || bytes.Contains(raw, []byte(`"sources"`)) || !bytes.Contains(raw, []byte("https://docs.example/info")) || !strings.Contains(h.messages()[0][1].Text, "https://docs.example/info") {
 		t.Fatal("private item leaked or citation lost", err)
 	}
 	configureTest(t, p, func(f *configForm) { f.Groups[0].Profile = "" })
@@ -264,7 +264,7 @@ func TestResponsesHistoryLimitsAndPrivateData(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(input)
-	for _, forbidden := range []string{"prior-private-text", "retained reasoning", "final reasoning", "result-web_fetch", "reasoning_content"} {
+	for _, forbidden := range []string{"prior-private-text", "retained reasoning", "final reasoning", "result-web_fetch", "reasoning_content", e.LegacySources, "历史相关链接"} {
 		if bytes.Contains(raw, []byte(forbidden)) {
 			t.Fatalf("private or revoked record leaked: %s", forbidden)
 		}

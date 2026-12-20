@@ -48,8 +48,9 @@ func TestWebLinkOnRequest(t *testing.T) {
 	if run.Memory != "memory_committed" || h.messages()[0][1].Text != answer {
 		t.Fatalf("reply changed: %+v %+v", run, h.messages())
 	}
-	mem, _, err := p.readMemory(msg.Ref.Target)
-	if err != nil || len(mem.Entries) != 1 || mem.Entries[0].Sources != link {
+	mem, raw, err := p.readMemory(msg.Ref.Target)
+	if err != nil || len(mem.Entries) != 1 || mem.Entries[0].Assistant != answer ||
+		mem.Entries[0].LegacySources != "" || strings.Contains(string(raw), `"sources"`) {
 		t.Fatalf("internal URL: %+v %v", mem, err)
 	}
 }
@@ -138,7 +139,7 @@ func TestGroupPromptAndQuotedInput(t *testing.T) {
 	if !strings.Contains(user, "[发言者引用了上述消息，未附带文字问题]") || strings.Contains(user, "请回应") || !strings.Contains(user, "上次的问题") {
 		t.Fatalf("unexpected user content: %s", user)
 	}
-	m := memoryFile{Entries: []memoryEntry{{User: current, Assistant: "答复", Sources: "https://example.org"}}}
+	m := memoryFile{Entries: []memoryEntry{{User: current, Assistant: "答复", LegacySources: "https://example.org"}}}
 	summary := p.summaryMessages(task, m, 1)
 	instructions := fmt.Sprint(summary[0].Content)
 	if !strings.Contains(instructions, "按发言者") || !strings.Contains(instructions, "未经确认") || strings.Contains(fmt.Sprint(summary), "example.org") || strings.Contains(instructions, g.Persona) {
@@ -146,7 +147,7 @@ func TestGroupPromptAndQuotedInput(t *testing.T) {
 	}
 }
 
-func TestWebSearchFetchAndPrivateSources(t *testing.T) {
+func TestWebSearchFetchAndVisibleAnswer(t *testing.T) {
 	host := &fakeHost{dir: t.TempDir()}
 	var modelCalls atomic.Int32
 	const citedURL = "https://example.com/release?id=123"
@@ -235,10 +236,10 @@ func TestWebSearchFetchAndPrivateSources(t *testing.T) {
 	if len(sent) != 1 || len(sent[0]) != 2 || sent[0][1].Text != wantReply {
 		t.Fatalf("QQ reply = %#v", sent)
 	}
-	memory, _, err := p.readMemory(message.Ref.Target)
+	memory, raw, err := p.readMemory(message.Ref.Target)
 	if err != nil || len(memory.Entries) != 1 || memory.Entries[0].Assistant != wantReply ||
-		memory.Entries[0].Sources != citedURL {
-		t.Fatalf("recorded sources = %#v (%v)", memory, err)
+		memory.Entries[0].LegacySources != "" || strings.Contains(string(raw), `"sources"`) {
+		t.Fatalf("unexpected web history = %#v (%v)", memory, err)
 	}
 }
 

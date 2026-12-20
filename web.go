@@ -370,33 +370,3 @@ func boundedWebPage(page webPage) ([]byte, error) {
 }
 
 var webReferencePattern = regexp.MustCompile(`<ref>([^<>\r\n]*)</ref>`)
-
-// Keep URLs for follow-up questions. Never insert citations into the QQ text
-// or strip ordinary prose, links or bracketed numbers such as array indices.
-func webReply(text string, sources []webSource, readLinks []string) (string, []string) {
-	var links []string
-	// Earlier conversations may still lead the model to emit legacy markers.
-	if len(sources) > 0 {
-		text = webReferencePattern.ReplaceAllStringFunc(text, func(marker string) string {
-			id := marker[len("<ref>") : len(marker)-len("</ref>")]
-			for _, source := range sources {
-				if source.ID == id {
-					links = appendReplySource(links, source.URL)
-					break
-				}
-			}
-			return ""
-		})
-	}
-	for _, link := range readLinks {
-		links = appendReplySource(links, link)
-	}
-	// A search-only reply may have no explicit citations. Retain candidates
-	// separately from the visible answer without claiming they were verified.
-	if len(links) == 0 {
-		for _, source := range sources {
-			links = appendReplySource(links, source.URL)
-		}
-	}
-	return strings.TrimSpace(text), links
-}

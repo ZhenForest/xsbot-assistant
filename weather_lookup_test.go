@@ -122,14 +122,18 @@ func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 	}
 	target, _ := groupTarget(key)
 	p.stateMu.Lock()
-	memory, _, err := p.readMemory(target)
+	memory, raw, err := p.readMemory(target)
 	p.stateMu.Unlock()
 	if err != nil || len(memory.Entries) != 3 {
 		t.Fatalf("weather memory: %#v, %v", memory, err)
 	}
+	if strings.Contains(string(raw), `"sources"`) {
+		t.Fatal("weather links stored separately")
+	}
 	for i, entry := range memory.Entries[:2] {
-		if entry.Assistant != forecastReply || !strings.HasPrefix(entry.Sources, uapiForecastURL) {
-			t.Fatalf("forecast reply and source missing from memory entry %d: %#v", i, entry)
+		if entry.Assistant != forecastReply || entry.Reasoning == nil || len(entry.Reasoning.Steps) != 1 ||
+			!strings.Contains(entry.Reasoning.Steps[0].Results[0], uapiForecastURL) {
+			t.Fatalf("unexpected forecast history %d: %#v", i, entry)
 		}
 	}
 }

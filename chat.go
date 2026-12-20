@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -259,7 +258,7 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 			break
 		}
 	}
-	entry.Assistant, entry.Sources = reply.text, reply.sources
+	entry.Assistant = reply.text
 	entry.Reasoning = reply.reasoning
 	return newPendingReply(entry, m, history), "", nil
 }
@@ -294,14 +293,12 @@ func replyParts(ref sdk.MessageRef, part sdk.OutSegment) []sdk.OutSegment {
 }
 
 type chatAnswer struct {
-	text, sources string
-	reasoning     *rememberedReasoning
+	text      string
+	reasoning *rememberedReasoning
 }
 
 func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelMessage, tools []modelTool) (chatAnswer, string, error) {
 	reasoning := &rememberedReasoning{Provider: t.config.historyProvider()}
-	var weatherLinks, readLinks, citations []string
-	usedWeb := false
 	for t.run.Usage.Model < 4 {
 		if !fitsInput(messages, t.config.InputBudget) {
 			return chatAnswer{}, "model", errors.New("input_budget_exhausted")
@@ -313,9 +310,6 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 			}
 			return chatAnswer{}, "model", err
 		}
-		for _, link := range reply.Links {
-			citations = appendReplySource(citations, link)
-		}
 		if text, ok := finalText(reply, 64<<10); ok {
 			if t.config.reasoningProvider() != "" {
 				reasoning.Final = reply.Reasoning
@@ -323,17 +317,14 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 			if reasoning.Final == nil && len(reasoning.Steps) == 0 {
 				reasoning = nil
 			}
-			var links []string
-			if usedWeb {
-				text, links = webReply(*reply.Text, t.webSources, readLinks)
-				if text == "" || len(text) > 64<<10 {
+			if len(t.webSources) > 0 {
+				// Older conversations may still prompt the model to emit <ref> markers.
+				text = strings.TrimSpace(webReferencePattern.ReplaceAllString(text, ""))
+				if text == "" {
 					return chatAnswer{}, "model", errors.New("invalid_output")
 				}
 			}
-			for _, link := range append(citations, weatherLinks...) {
-				links = appendReplySource(links, link)
-			}
-			return chatAnswer{text: text, sources: strings.Join(links, "\n"), reasoning: reasoning}, "", nil
+			return chatAnswer{text: text, reasoning: reasoning}, "", nil
 		}
 		if reply.Finish != "tool_calls" || len(reply.Calls) == 0 || len(tools) == 0 {
 			return chatAnswer{}, "model", errors.New("invalid_output")
@@ -365,32 +356,8 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 			}
 			messages = append(messages, modelMessage{Role: "tool", CallID: call.ID, Content: result})
 			step.Results = append(step.Results, result)
-			switch call.Function.Name {
-			case webSearchToolName, webFetchToolName:
-				usedWeb = true
-				if call.Function.Name == webFetchToolName {
-					var page webPage
-					if json.Unmarshal([]byte(result), &page) == nil && page.Status == "ok" {
-						readLinks = appendReplySource(readLinks, page.URL)
-					}
-				}
-			case weatherToolName:
-				var weather forecastResult
-				if json.Unmarshal([]byte(result), &weather) == nil && weather.Status == "ok" && weather.Data != nil {
-					if link, _, ok := publicLink(weather.Data.Link, 512); ok {
-						weatherLinks = appendReplySource(weatherLinks, link)
-					}
-				}
-			}
 		}
 		reasoning.Steps = append(reasoning.Steps, step)
 	}
 	return chatAnswer{}, "model", errors.New("generation_budget_exhausted")
-}
-
-func appendReplySource(links []string, link string) []string {
-	if len(links) < 4 && len(strings.Join(links, "\n"))+1+len(link) <= 2<<10 && !slices.Contains(links, link) {
-		return append(links, link)
-	}
-	return links
 }
