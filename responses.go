@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -42,7 +41,7 @@ func responsesInput(msgs []modelMessage) ([]any, bool, error) {
 	return input, video, nil
 }
 
-func (p *assistant) completeResponses(ctx context.Context, t *task, msgs []modelMessage, tools []modelTool, maxTokens int, progress func(string)) (modelReply, error) {
+func (p *assistant) completeResponses(ctx context.Context, t *task, msgs []modelMessage, tools []modelTool, maxTokens, callLimit int, progress func(string)) (modelReply, error) {
 	c := t.config
 	input, video, err := responsesInput(msgs)
 	if err != nil {
@@ -89,19 +88,7 @@ func (p *assistant) completeResponses(ctx context.Context, t *task, msgs []model
 	if len(data) > responsesRequestBytes {
 		return modelReply{}, errors.New("media_too_large")
 	}
-	if err = p.checkTask(ctx, t); err != nil {
-		return modelReply{}, err
-	}
-	t.run.Usage.Model++
-	body, err := postBody(ctx, p.client, c.ModelURL+"/responses", c.ModelKey, "application/json", bytes.NewReader(data))
-	if err != nil {
-		return modelReply{}, err
-	}
-	defer body.Close()
-	reply, err := parseResponses(body, opts, &t.run.Usage)
-	if ctx.Err() != nil {
-		return modelReply{}, ctx.Err()
-	}
+	reply, err := p.requestResponses(ctx, t, data, opts, callLimit)
 	if err == nil && opts.code != nil && reply.Finish == "stop" && len(opts.code.files) > 0 {
 		files, err := p.downloadResponseFiles(ctx, t)
 		if err != nil {

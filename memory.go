@@ -503,7 +503,7 @@ func (p *assistant) compress(ctx context.Context, t *task, g groupSettings, m me
 	for len(m.Entries) >= c.MaxRounds || !c.fitsInput(p.messagesFor(t, g, m, current)) ||
 		(len(m.Entries) > c.KeepRounds && m.needsStorageSummary(current)) {
 		older := len(m.Entries) - c.KeepRounds
-		if older <= 0 || t.run.Usage.Model >= 3 {
+		if older <= 0 || t.run.Usage.Model >= modelCallLimit-1 {
 			if i := slices.IndexFunc(m.Entries, func(e memoryEntry) bool { return e.Web != nil }); i >= 0 {
 				m.Entries[i].Web = nil
 				continue
@@ -516,7 +516,7 @@ func (p *assistant) compress(ctx context.Context, t *task, g groupSettings, m me
 		if batch == 0 {
 			return m, errors.New("summary_input_too_large")
 		}
-		reply, err := p.complete(ctx, t, p.summaryMessages(t, m, batch), nil, c.SummaryTokens, nil)
+		reply, err := p.complete(ctx, t, p.summaryMessages(t, m, batch), nil, c.SummaryTokens, modelCallLimit-1, nil)
 		if err != nil {
 			return m, err
 		}

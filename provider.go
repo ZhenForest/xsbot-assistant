@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,7 +74,14 @@ type httpStatus int
 
 func (h httpStatus) Error() string { return fmt.Sprintf("http_%d", h) }
 
-func postBody(ctx context.Context, client *http.Client, address, key, contentType string, data io.Reader) (io.ReadCloser, error) {
+const modelCallLimit = 4
+
+// Keep public diagnostic codes stable while distinguishing temporary failures.
+type transientFailure string
+
+func (e transientFailure) Error() string { return string(e) }
+
+func postRequest(ctx context.Context, client *http.Client, address, key, contentType string, data io.Reader) (*http.Response, error) {
 	if key == "" {
 		return nil, errors.New("credential_missing")
 	}
@@ -88,22 +96,25 @@ func postBody(ctx context.Context, client *http.Client, address, key, contentTyp
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("network_failure")
+		var cert *tls.CertificateVerificationError
+		if res != nil || errors.As(err, &cert) { // Rejected redirect or certificate.
+			return nil, errors.New("network_failure")
+		}
+		return nil, transientFailure("network_failure")
 	}
-	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
-		res.Body.Close()
-		return nil, httpStatus(res.StatusCode)
-	}
-	return res.Body, nil
+	return res, nil
 }
 
 func limitResponse(ctx context.Context, client *http.Client, address, key, contentType string, data io.Reader, limit int) ([]byte, error) {
-	body, err := postBody(ctx, client, address, key, contentType, data)
+	res, err := postRequest(ctx, client, address, key, contentType, data)
 	if err != nil {
 		return nil, err
 	}
-	defer body.Close()
-	b, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
+		return nil, httpStatus(res.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -128,9 +139,9 @@ func (p *assistant) postJSON(ctx context.Context, endpoint, key string, body, re
 	return nil
 }
 
-func (p *assistant) complete(ctx context.Context, t *task, msgs []modelMessage, tools []modelTool, maxTokens int, progress func(string)) (modelReply, error) {
+func (p *assistant) complete(ctx context.Context, t *task, msgs []modelMessage, tools []modelTool, maxTokens, callLimit int, progress func(string)) (modelReply, error) {
 	var reply modelReply
-	if t.run.Usage.Model >= 4 {
+	if t.run.Usage.Model >= callLimit {
 		return reply, errors.New("generation_budget_exhausted")
 	}
 	select {
@@ -150,7 +161,7 @@ func (p *assistant) complete(ctx context.Context, t *task, msgs []modelMessage, 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if c.Protocol == "responses" {
-		return p.completeResponses(ctx, t, msgs, tools, maxTokens, progress)
+		return p.completeResponses(ctx, t, msgs, tools, maxTokens, callLimit, progress)
 	}
 	if c.Protocol != "deepseek" {
 		return reply, errors.New("unsupported_protocol")

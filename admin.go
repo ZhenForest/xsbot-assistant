@@ -211,7 +211,7 @@ func (p *assistant) testConnection(ctx context.Context, c *config, name string) 
 		p.mu.Unlock()
 		p.wait.Done()
 	}()
-	r, err := p.complete(cancelCtx, t, []modelMessage{{Role: "user", Content: "Reply with OK."}}, nil, min(c.MaxTokens, 512), nil)
+	r, err := p.complete(cancelCtx, t, []modelMessage{{Role: "user", Content: "Reply with OK."}}, nil, min(c.MaxTokens, 512), 1, nil)
 	if err != nil {
 		return "", fmt.Errorf("模型连接测试失败（%v）", err)
 	}

@@ -334,11 +334,11 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 	reasoning := &rememberedReasoning{Provider: t.config.historyProvider()}
 	var content answerContent
 	progress := func(text string) { p.sendProgress(ctx, t, text) }
-	for t.run.Usage.Model < 4 {
+	for t.run.Usage.Model < modelCallLimit {
 		if !t.config.fitsInput(messages) {
 			return chatAnswer{}, "model", errors.New("input_budget_exhausted")
 		}
-		reply, err := p.complete(ctx, t, messages, tools, t.config.MaxTokens, progress)
+		reply, err := p.complete(ctx, t, messages, tools, t.config.MaxTokens, modelCallLimit, progress)
 		if err != nil {
 			if slices.ContainsFunc(t.parts, isAttachmentPart) && (errors.Is(err, httpStatus(400)) || errors.Is(err, httpStatus(413))) {
 				return chatAnswer{}, "attachment", errors.New("attachment_model_rejected")
@@ -358,7 +358,7 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 		if reply.Finish != "tool_calls" || len(reply.Calls) == 0 || len(tools) == 0 {
 			return chatAnswer{}, "model", errors.New("invalid_output")
 		}
-		if t.run.Usage.Model >= 4 || len(reply.Calls) > 3 {
+		if t.run.Usage.Model >= modelCallLimit || len(reply.Calls) > 3 {
 			return chatAnswer{}, "tool", errors.New("tool_budget_exhausted")
 		}
 		ids := map[string]bool{}
