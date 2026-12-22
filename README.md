@@ -1,10 +1,10 @@
 # xsbot-assistant
 
-xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件。每个群可选择 DeepSeek 或 OpenAI Responses API 模型，支持 Markdown 和数学公式图片回复、图片理解、文件附件问答、天气、网页搜索、正文读取和定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
+xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件。每个群可选择 DeepSeek 或 OpenAI Responses API 模型，支持 Markdown 和数学公式图片回复、图片理解、文件附件问答、GPT 生图与文件生成、天气、网页搜索、正文读取和定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
 
-## 构建 0.8.0
+## 构建 0.9.1
 
-准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `ca77e91cffec76560ebf693e2d8115c0318b21b6`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
+准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `de69c77a24dc0f78711c30d8d729e219e3d15500`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
 
 在插件源码根目录运行以下命令。插件使用 MIT 许可的 [robfig/cron v3.0.1](https://github.com/robfig/cron/tree/v3.0.1)。请准备好 Go 模块代理或已缓存的依赖。以下步骤仅在临时构建目录内补充依赖并生成 vendor。构建产物会留在命令打印的临时目录中。
 
@@ -12,7 +12,7 @@ xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 Q
 set -eu
 assistant_src=$(pwd -P)
 core_repo=${CORE_REPO:-https://github.com/ZhenForest/xsbot-core.git}
-core_commit=ca77e91cffec76560ebf693e2d8115c0318b21b6
+core_commit=de69c77a24dc0f78711c30d8d729e219e3d15500
 
 export GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local
 export GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 CC=gcc
@@ -53,6 +53,14 @@ go vet -mod=vendor ./examples/xsbot-assistant
 2. 在 **插件管理 → xsbot-assistant → 配置 → 模型配置** 添加服务，在「群聊配置」选择配置名。首次配置、更换凭据或排障时，可按需测试模型连接。该操作会实际调用模型，可能产生费用。为目标群配置群人格并按需授权工具、启用图片理解或设置定时任务。会话身份、关系和说话方式由群人格设定。
 3. Core 首次注册插件时生成空 Rule。为目标群提交入站 Rule 后再测试消息。定时任务使用该群的模型、权限和记忆。
 
+## GPT 进度、图片与文件
+
+普通群聊和定时任务会转发流式响应中明确标为 `commentary` 的进度消息。整包 JSON 响应不会补发进度。模型连接测试和历史摘要不发进度。
+
+「图片生成与编辑」和「代码执行与文件生成」按群授权，默认关闭，可能产生额外费用。读取用户上传的文件还需开启「允许解析文件附件」。请确认所用模型和中转站支持对应工具。
+
+助手先按模型给出的顺序合并发送图文，再逐个发送生成的文件。只有文件时直接发送文件。原生图片不触发 Markdown 渲染。整轮确认送达后，群记忆保留正文和图片、文件占位信息。继续编辑时请重新提供或引用原件。
+
 ## 配置页
 
 ### 按群选择模型
@@ -78,7 +86,7 @@ go vet -mod=vendor ./examples/xsbot-assistant
 
 使用配套 [Core 的 HTML 转 PNG 功能](https://github.com/ZhenForest/xsbot-core#html-转-png) 和中文字体。在「群聊配置」勾选「允许图片渲染」，并核对群人格是否允许 Markdown 与 LaTeX。新旧群默认关闭。群聊和定时任务共用本群设置，独立于图片理解和工具权限。
 
-模型在最终回复的首行单独写 `[RENDER]` 时，助手把余下的 Markdown 排成一张 PNG，支持表格、代码高亮及 KaTeX 公式（行内 `$...$`，独立 `$$...$$`）。其他回答直接发送文字。图片最大 1080 × 8192 像素，不分页。无法渲染时首行改为「渲染失败」，随后发送正文。未授权时仅去除标记。确认发送后群记忆保留原始回答及标记。引用图片追问沿用图片理解。
+对于纯文字回答，模型在最终回复的首行单独写 `[RENDER]` 时，助手把余下的 Markdown 排成一张 PNG，支持表格、代码高亮及 KaTeX 公式（行内 `$...$`，独立 `$$...$$`）。没有标记时直接发送正文。图片最大 1080 × 8192 像素，不分页。无法渲染时首行改为「渲染失败」，随后发送正文。未授权时仅去除标记。确认发送后群记忆保留原始回答及标记。引用图片追问沿用图片理解。
 
 ## 定时任务
 
@@ -120,6 +128,8 @@ go vet -mod=vendor ./examples/xsbot-assistant
 
 ## 从旧版升级
 
+- 0.9.1 取消 GPT 联网回答的强制引用和自动插入链接。历史正文不变。从 0.9.0 升级沿用原配置和数据。
+- 从 0.8.0 或更早版本升级时，请按上面的固定提交配套重建 Core 和全部原生插件。0.9.0 增加流式进度、图片和文件交付。回退前备份最新数据，旧版无法直接读取新增权限和交付记录，需先处理配置与台账兼容问题。
 - 0.8.0 独立处理 Responses 输入，支持同轮多份文件和作为文件发送的音视频。原配置可直接沿用。若回退到 0.7.2，先备份最新数据，检查群记忆中是否有单轮超过 8 张普通图片或 540 个用户内容段的记录，旧版无法读取这类记录。
 - 0.7.2 修复了定时天气播报可能附带一串历史链接的问题。插件向模型回传历史回答时保留原文，不再拼接来源列表。新问答不再单独写入 `sources`。旧群记忆和待重试记录可直接沿用，原文中的网址和 GPT 网页引用仍会保留。
 - 0.7.1 修复了启用「网页搜索」后部分中转站因不支持 `max_tool_calls` 而拒绝普通聊天请求的问题。从 0.7.0 升级时可沿用已有配置、群记忆和定时任务。
@@ -144,6 +154,8 @@ go vet -mod=vendor ./examples/xsbot-assistant
 | 网页搜索 | `web_search` | DeepSeek 按关键词查找候选网页，GPT 使用托管搜索。开启图片理解后，可从图中文字或特征提取关键词。 |
 | 独立网页读取 | `web_fetch` | 仅 DeepSeek。读取对话中指定的公开网址或本轮搜索结果的正文。 |
 | 定时任务管理 | `manage_schedule` | 允许全体群成员及定时任务管理本群的计划。 |
+| 图片生成与编辑 | `image_generation` | 仅 GPT。编辑原图还需开启图片理解。 |
+| 代码执行与文件生成 | `code_interpreter` | 仅 GPT。在服务商托管的 Python 容器中处理数据和生成文件。 |
 | 逐日天气 | `get_weather` | 查询中国大陆城市或区县未来七天内（含今天）某一天的天气。 |
 
 使用 DeepSeek 搜索后需要核对原文时，同时授权搜索和读取。在「模型配置」中核对 Search / Fetch 基址和凭据。基址与模型基址相同且独立凭据留空时，插件沿用模型凭据。
@@ -152,7 +164,7 @@ go vet -mod=vendor ./examples/xsbot-assistant
 
 「测试模型连接」只检查模型接口。要确认独立接口的请求情况，在「查询运行详情」中查看 `usage.search_calls`、`usage.fetch_calls` 和 `usage.weather_api_calls`。这些字段统计上游请求，天气命中缓存时可能不会发出新请求。
 
-GPT 的网页引用会保留链接，有引用标注时发送文字。DeepSeek 发送回答正文，不自动追加来源列表。需要出处或链接时，可在提问中明确说明。
+GPT 和 DeepSeek 联网后默认按群人格回答。需要出处或链接时，请在提问中明确说明。助手保留模型正文中的网址，忽略 API 的 `url_citation` 标注，不自动插入链接，也不会因为标注而强制使用文字回复。
 
 ## 群聊触发与附件
 
@@ -183,4 +195,4 @@ Core Rule 放行后，直接 @ 机器人并发送正文、QQ 黄脸或图片即�
 
 本仓库提供插件源码、[渲染资源及其许可](render/README.md)、模拟测试、构建说明和许可证。已编译产物、运行配置、群 Rule、凭据、群记忆、日志和部署资料保存在各自的构建或运行环境。
 
-项目自有源码采用 Apache-2.0。使用固定 Core 的 SDK、已锁定的依赖和 [robfig/cron 的 MIT 许可](https://github.com/robfig/cron/blob/v3.0.1/LICENSE)。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/ca77e91cffec76560ebf693e2d8115c0318b21b6/THIRD_PARTY_NOTICES.md)
+项目自有源码采用 Apache-2.0。使用固定 Core 的 SDK、已锁定的依赖和 [robfig/cron 的 MIT 许可](https://github.com/robfig/cron/blob/v3.0.1/LICENSE)。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/de69c77a24dc0f78711c30d8d729e219e3d15500/THIRD_PARTY_NOTICES.md)
