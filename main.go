@@ -18,8 +18,8 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.8.0",
-	Description: "群聊、图片回复、工具调用与定时群消息",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.9.1",
+	Description: "群聊、图文回复、文件生成、工具调用与定时群消息",
 }
 
 var (
@@ -47,6 +47,7 @@ type task struct {
 	cancel           context.CancelFunc
 	toolResults      map[string]savedToolResult
 	responseUploads  []string
+	code             responseCode
 	webSources       []webSource
 }
 
@@ -119,7 +120,7 @@ func (p *assistant) Init(ctx context.Context, h sdk.Host) error {
 	if !filepath.IsAbs(p.dir) {
 		return errors.New("invalid plugin data directory")
 	}
-	for _, dir := range []string{"", "memory", "state", "state/chats"} {
+	for _, dir := range []string{"", "memory", "state", "state/chats", "state/images"} {
 		if err := os.MkdirAll(filepath.Join(p.dir, dir), 0700); err != nil {
 			return errors.New("plugin data directory unavailable")
 		}
@@ -171,6 +172,9 @@ func (p *assistant) Init(ctx context.Context, h sdk.Host) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if err := p.pruneRetryMedia(); err != nil {
+		return errors.New("scheduled media directory unavailable")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -402,8 +406,15 @@ func (p *assistant) finish(t *task, status, reason string) {
 	p.stateMu.Lock()
 	defer p.stateMu.Unlock()
 	t.run.Status, t.run.Reason, t.run.Ended = status, reason, p.now().UTC()
-	if t.run.ScheduleID != "" && !t.selfChanged && (status == "failed" || status == "send_unavailable" || status == "skipped") && p.checkTask(context.Background(), t) == nil {
+	retryable := status == "send_unavailable" || status == "skipped" || status == "failed" && reason != "retry_media_write_failed"
+	if retryable && t.run.ScheduleID != "" && !t.selfChanged && p.checkTask(context.Background(), t) == nil {
 		t.run.deferRetry(p.now())
+		if !t.run.Notice && t.run.Pending != nil && len(t.run.Pending.media) > 0 {
+			if err := p.saveRetryMedia(&t.run); err != nil {
+				// Never regenerate media or deliver its history marker.
+				t.run.Status, t.run.Reason, t.run.RetryAt = "failed", "retry_media_write_failed", time.Time{}
+			}
+		}
 	}
 	if err := p.putRun(t.run); err != nil {
 		p.host.Log("WARN", "state_write_failed "+t.run.ID)
@@ -454,12 +465,17 @@ func (p *assistant) checkTaskLocked(t *task) error {
 }
 
 func (p *assistant) toolAllowed(t *task, name string) bool {
+	if isResponsesOnlyTool(name) || t.config.Protocol == "responses" && (name == webFetchToolName || name == webSearchToolName) {
+		return false
+	}
+	return p.toolGranted(t, name)
+}
+
+// Check both the original grant and the current group before a tool side effect.
+func (p *assistant) toolGranted(t *task, name string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.checkTaskLocked(t) != nil {
-		return false
-	}
-	if t.config.Protocol == "responses" && (name == webFetchToolName || name == webSearchToolName) {
 		return false
 	}
 	groupAtStart, _ := t.config.group(t.run.Group)

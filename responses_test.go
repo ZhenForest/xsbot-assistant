@@ -94,7 +94,7 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 		body := string(data)
 		n := calls.Add(1)
 		if n == 3 {
-			if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer ds-test" || strings.Contains(body, "opaque-private") || !strings.Contains(body, "weather-one") || !strings.Contains(body, "first answer") || strings.Count(body, "https://docs.example/info") != 1 {
+			if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer ds-test" || strings.Contains(body, "opaque-private") || !strings.Contains(body, "weather-one") || !strings.Contains(body, "first answer") || strings.Contains(body, "https://docs.example/info") {
 				t.Error("cross-profile history", body)
 			}
 			return modelText("second answer"), nil
@@ -102,7 +102,7 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 		if r.URL.String() != "https://relay.example/v1/responses" || r.Header.Get("Authorization") != "Bearer relay-secret" {
 			t.Error("incorrect backend")
 		}
-		for _, want := range []string{`"type":"web_search"`, `"type":"function"`, `"name":"get_weather"`, `"store":false`, `"stream":true`, `"effort":"high"`, `"max_output_tokens":8192`} {
+		for _, want := range []string{"不加引用角标", `"type":"web_search"`, `"type":"function"`, `"name":"get_weather"`, `"store":false`, `"stream":true`, `"effort":"high"`, `"max_output_tokens":8192`} {
 			if !strings.Contains(body, want) {
 				t.Errorf("missing %s in %s", want, body)
 			}
@@ -114,9 +114,9 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 			t.Error("wrong format", body)
 		}
 		if n == 1 {
-			return jsonResponse("event: response.completed\ndata: " + `{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"rs_1","encrypted_content":"opaque-private","summary":[]},{"type":"function_call","id":"fc_1","call_id":"weather-one","name":"get_weather","arguments":"{}"}]}}` + "\n\n"), nil
+			return jsonResponse(progressEvent + "event: response.completed\ndata: " + `{"type":"response.completed","response":{"status":"completed","output":[` + progressItem + `,{"type":"reasoning","id":"rs_1","encrypted_content":"opaque-private","summary":[]},{"type":"function_call","id":"fc_1","call_id":"weather-one","name":"get_weather","arguments":"{}"}]}}` + "\n\n"), nil
 		}
-		if !strings.Contains(body, "opaque-private") || !strings.Contains(body, `"type":"function_call_output"`) || strings.Count(body, "weather-one") != 2 {
+		if !strings.Contains(body, `"phase":"commentary"`) || !strings.Contains(body, "正在查找") || !strings.Contains(body, "opaque-private") || !strings.Contains(body, `"type":"function_call_output"`) || strings.Count(body, "weather-one") != 2 {
 			t.Error("missing paired continuation", body)
 		}
 		return jsonResponse(`{"status":"completed","output":[{"type":"web_search_call","action":{"type":"search"}},{"type":"web_search_call","action":{"type":"open_page"}},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first answer","annotations":[{"type":"url_citation","end_index":12,"url":"https://docs.example/info"}]}]}],"usage":{"input_tokens":17,"output_tokens":3}}`), nil
@@ -131,8 +131,10 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 		t.Fatal(first)
 	}
 	_, raw, err := p.readMemory(groupMessage(1, "").Ref.Target)
-	if err != nil || bytes.Contains(raw, []byte("opaque-private")) || bytes.Contains(raw, []byte(`"sources"`)) || !bytes.Contains(raw, []byte("https://docs.example/info")) || !strings.Contains(h.messages()[0][1].Text, "https://docs.example/info") {
-		t.Fatal("private item leaked or citation lost", err)
+	sent := h.messages()
+	if err != nil || bytes.Contains(raw, []byte("opaque-private")) || bytes.Contains(raw, []byte("正在查找")) || bytes.Contains(raw, []byte(`"sources"`)) ||
+		bytes.Contains(raw, []byte("https://docs.example/info")) || len(sent) != 2 || sent[0][1].Text != "正在查找" || sent[1][1].Text != "first answer" {
+		t.Fatal("unexpected reply or metadata leaked", err)
 	}
 	configureTest(t, p, func(f *configForm) { f.Groups[0].Profile = "" })
 	if turn := webTurn(t, p, 211); turn.Memory != "memory_committed" || calls.Load() != 3 {
@@ -217,7 +219,7 @@ func TestResponsesRejectPartialAndUnauthorized(t *testing.T) {
 		`{"status":"completed","output":[{"type":"web_search_call","action":{"type":"search"}}]}`,
 		`{"status":"completed","output":[{"type":"function_call","status":"in_progress"}]}`,
 	} {
-		if _, err := parseResponses(strings.NewReader(raw), false, false, &usage{}); err == nil {
+		if _, err := parseResponses(strings.NewReader(raw), responseOptions{}, &usage{}); err == nil {
 			t.Error("accepted", raw)
 		}
 	}
@@ -325,8 +327,8 @@ func TestResponsesStopsAtCompletedEvent(t *testing.T) {
 	defer writer.Close()
 	done := make(chan error, 1)
 	go func() {
-		reply, err := parseResponses(reader, false, false, &usage{})
-		if err == nil && (reply.Text == nil || *reply.Text != "done") {
+		reply, err := parseResponses(reader, responseOptions{}, &usage{})
+		if text, ok := finalText(reply, 64<<10); err == nil && (!ok || text != "done") {
 			err = fmt.Errorf("final answer missing")
 		}
 		done <- err

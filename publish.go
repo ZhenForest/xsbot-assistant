@@ -8,36 +8,108 @@ import (
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
-func (p *assistant) publish(ctx context.Context, t *task, parts []sdk.OutSegment, memory func(time.Time) error) {
-	p.stateMu.Lock()
-	err := p.checkTask(ctx, t)
-	if err != nil {
-		p.stateMu.Unlock()
-		p.finishError(t, ctx, "publish", err)
-		return
-	}
-	t.run.Status = "sending"
-	t.run.Attempt++
-	err = p.putRun(t.run)
-	p.stateMu.Unlock()
-	if err != nil {
-		p.host.Log("WARN", "attempt_write_failed "+t.run.ID)
-		return
-	}
-	// A cancellation after durable admission can still prevent the SDK call.
-	if err := ctx.Err(); err != nil {
-		p.finishError(t, ctx, "publish", err)
+// Progress is best-effort. Only the final delivery advances the run, enters
+// the scheduled retry ledger, or commits a conversation turn.
+func (p *assistant) sendProgress(ctx context.Context, t *task, text string) {
+	if p.checkTask(ctx, t) != nil {
 		return
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	result, err := p.host.Send(sendCtx, t.target, parts)
-	cancel()
-	status, reason := sendStatus(t.target, result, err)
-	if status == "sent" {
-		p.commitSend(t, result, memory)
+	defer cancel()
+	result, err := p.host.Send(sendCtx, t.target, replyParts(t.ref, sdk.OutSegment{Kind: sdk.Text, Text: text}))
+	if status, _ := sendStatus(t.target, result, err); status != "sent" {
+		p.host.Log("WARN", "progress_"+status+" "+t.run.ID)
+	}
+}
+
+// The ledger records one confirmation per message, in order. Never infer a
+// delivery from the overall attempt count or from a filename alone.
+func (r *runRecord) prepareDeliveries(plan deliveryPlan) bool {
+	if len(plan) == 0 {
+		return false
+	}
+	if len(plan) == 1 && plan[0][0].Kind != sdk.File {
+		return len(r.Deliveries) == 0
+	}
+	restoring := r.Pending != nil && r.Pending.MediaDigest != ""
+	if !restoring {
+		if len(r.Deliveries) != 0 {
+			return false
+		}
+		r.Deliveries = make([]deliveryRecord, len(plan))
+	}
+	if len(r.Deliveries) != len(plan) {
+		return false
+	}
+	next := r.confirmedCount()
+	for i, parts := range plan {
+		record := &r.Deliveries[i]
+		name := ""
+		if parts[0].Kind == sdk.File {
+			name = parts[0].File.Name
+		}
+		if !restoring {
+			record.FileName = name
+			continue
+		}
+		if record.FileName != name {
+			return false
+		}
+		if i < next {
+			id, err := strconv.ParseInt(record.MessageID, 10, 64)
+			if err != nil || id == 0 || record.Confirmed.IsZero() {
+				return false
+			}
+		} else if record.MessageID != "" || !record.Confirmed.IsZero() {
+			return false
+		}
+	}
+	return next < len(plan)
+}
+
+func (p *assistant) publish(ctx context.Context, t *task, plan deliveryPlan, memory func(time.Time) error) {
+	if !t.run.prepareDeliveries(plan) {
+		p.finish(t, "canceled", "retry_delivery_invalid")
 		return
 	}
-	p.finish(t, status, reason)
+	if t.run.ScheduleID != "" && len(plan) > 1 {
+		if err := p.saveRetryMedia(&t.run); err != nil {
+			p.finish(t, "failed", "retry_media_write_failed")
+			return
+		}
+	}
+	for i := t.run.confirmedCount(); i < len(plan); i++ {
+		p.stateMu.Lock()
+		err := p.checkTask(ctx, t)
+		if err != nil {
+			p.stateMu.Unlock()
+			p.finishError(t, ctx, "publish", err)
+			return
+		}
+		t.run.Status = "sending"
+		t.run.Attempt++
+		err = p.putRun(t.run)
+		p.stateMu.Unlock()
+		if err != nil {
+			p.host.Log("WARN", "attempt_write_failed "+t.run.ID)
+			return
+		}
+		if err := ctx.Err(); err != nil {
+			p.finishError(t, ctx, "publish", err)
+			return
+		}
+		sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		result, err := p.host.Send(sendCtx, t.target, plan[i])
+		cancel()
+		if status, reason := sendStatus(t.target, result, err); status != "sent" {
+			p.finish(t, status, reason)
+			return
+		}
+		if err := p.commitSend(t, i, result, memory); err != nil {
+			p.host.Log("WARN", "send_result_write_failed "+t.run.ID)
+			return
+		}
+	}
 }
 
 func sendStatus(target sdk.Target, result sdk.SendResult, err error) (string, string) {
@@ -64,22 +136,32 @@ func sendStatus(target sdk.Target, result sdk.SendResult, err error) (string, st
 	return "send_unknown", "unclassified_send_error"
 }
 
-func (p *assistant) commitSend(t *task, result sdk.SendResult, memory func(time.Time) error) {
+func (p *assistant) commitSend(t *task, index int, result sdk.SendResult, memory func(time.Time) error) error {
 	p.stateMu.Lock()
 	defer p.stateMu.Unlock()
+	id := strconv.FormatInt(result.Ref.ID, 10)
+	if len(t.run.Deliveries) != 0 {
+		item := &t.run.Deliveries[index]
+		item.MessageID, item.Confirmed = id, result.ConfirmedAt.UTC()
+		if index+1 < len(t.run.Deliveries) {
+			t.run.Status = "running"
+			return p.putRun(t.run)
+		}
+	}
 	t.run.Status, t.run.Reason, t.run.Ended = "sent", "", p.now().UTC()
-	t.run.MessageID = strconv.FormatInt(result.Ref.ID, 10)
+	if len(t.run.Deliveries) <= 1 {
+		t.run.MessageID = id
+	}
 	t.run.Confirmed = result.ConfirmedAt.UTC()
 	t.run.Memory = "memory_not_requested"
 	if memory != nil {
 		t.run.Memory = "memory_pending"
 	}
 	if err := p.putRun(t.run); err != nil {
-		p.host.Log("WARN", "send_result_write_failed "+t.run.ID)
-		return
+		return err
 	}
 	if memory == nil {
-		return
+		return nil
 	}
 	p.mu.Lock()
 	sameEpoch := t.epoch == p.epochs[t.run.Group]
@@ -90,7 +172,7 @@ func (p *assistant) commitSend(t *task, result sdk.SendResult, memory func(time.
 	} else if err := memory(t.run.Confirmed); err != nil {
 		p.host.Log("WARN", "memory_write_failed "+t.run.ID)
 		if errors.Is(err, errUncertainWrite) {
-			return
+			return nil
 		}
 		t.run.Reason = "memory_write_failed"
 	} else {
@@ -99,4 +181,5 @@ func (p *assistant) commitSend(t *task, result sdk.SendResult, memory func(time.
 	if err := p.putRun(t.run); err != nil {
 		p.host.Log("WARN", "memory_result_write_failed "+t.run.ID)
 	}
+	return nil
 }

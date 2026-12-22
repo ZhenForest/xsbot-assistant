@@ -187,6 +187,12 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 		p.finish(t, "canceled", "group_unconfigured")
 		return
 	}
+	reply := t.run.Pending
+	if len(t.run.Deliveries) > 0 && (reply == nil || reply.MediaDigest == "" || reply.Entry.ID != t.run.ID ||
+		t.run.PlanProfile == "" || t.run.PlanGeneration == nil) {
+		p.finish(t, "canceled", "retry_media_invalid")
+		return
+	}
 	if t.run.ScheduleID != "" {
 		if t.run.PlanProfile != "" && t.run.PlanProfile != t.config.historyProvider() {
 			p.finish(t, "canceled", "retry_profile_changed")
@@ -201,7 +207,24 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 		t.run.PlanTools = g.Tools
 		t.run.PlanProfile = t.config.historyProvider()
 	}
-	reply := t.run.Pending
+	if reply != nil && reply.MediaDigest != "" {
+		if t.config.Protocol != "responses" {
+			p.finish(t, "canceled", "retry_context_changed")
+			return
+		}
+		if err := p.restoreRetryMedia(&t.run); err != nil {
+			p.finish(t, "canceled", "retry_media_invalid")
+			return
+		}
+		allowed := tokens(g.Tools)
+		for _, b := range reply.media {
+			if b.Image != nil && !slices.Contains(allowed, imageGenerationToolName) ||
+				b.File != nil && !slices.Contains(allowed, codeInterpreterToolName) {
+				p.finish(t, "canceled", "retry_context_changed")
+				return
+			}
+		}
+	}
 	if reply == nil {
 		var phase string
 		reply, phase, err = p.prepareReply(ctx, t, g, m)
@@ -214,8 +237,12 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 			t.run.LegacyAnswer = ""
 		}
 	}
-	part := p.answerPart(ctx, t, g, reply.Entry.Assistant)
-	p.publish(ctx, t, replyParts(t.ref, part), func(confirmed time.Time) error {
+	p.deliverAnswer(ctx, t, g, m, reply)
+}
+
+func (p *assistant) deliverAnswer(ctx context.Context, t *task, g groupSettings, m memoryFile, reply *pendingReply) {
+	plan := p.answerParts(ctx, t, g, reply)
+	p.publish(ctx, t, plan, func(confirmed time.Time) error {
 		entry := reply.Entry
 		entry.Confirmed = confirmed
 		return p.appendMemory(t.target, reply.history(m), entry, t.config.ToolMemory)
@@ -266,9 +293,12 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 			break
 		}
 	}
-	entry.Assistant = reply.text
 	entry.Reasoning = reply.reasoning
-	return newPendingReply(entry, m, history), "", nil
+	pending := newPendingReply(entry, m, history)
+	if err := pending.setAnswer(reply.content); err != nil {
+		return nil, "model", err
+	}
+	return pending, "", nil
 }
 
 func (p *assistant) chatFailure(ctx context.Context, t *task, phase string, err error) {
@@ -292,49 +322,38 @@ func (p *assistant) chatFailure(ctx context.Context, t *task, phase string, err 
 	} else if phase == "attachment" {
 		text = attachmentFailureText(err)
 	}
-	p.publish(ctx, t, replyParts(t.ref, sdk.OutSegment{Kind: sdk.Text, Text: text}), nil)
-}
-
-func replyParts(ref sdk.MessageRef, part sdk.OutSegment) []sdk.OutSegment {
-	if ref.ID == 0 {
-		return []sdk.OutSegment{part}
-	}
-	return []sdk.OutSegment{{Kind: sdk.Reply, Ref: &ref}, part}
+	p.publish(ctx, t, deliveryPlan{replyParts(t.ref, sdk.OutSegment{Kind: sdk.Text, Text: text})}, nil)
 }
 
 type chatAnswer struct {
-	text      string
+	content   answerContent
 	reasoning *rememberedReasoning
 }
 
 func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelMessage, tools []modelTool) (chatAnswer, string, error) {
 	reasoning := &rememberedReasoning{Provider: t.config.historyProvider()}
+	var content answerContent
+	progress := func(text string) { p.sendProgress(ctx, t, text) }
 	for t.run.Usage.Model < 4 {
 		if !t.config.fitsInput(messages) {
 			return chatAnswer{}, "model", errors.New("input_budget_exhausted")
 		}
-		reply, err := p.complete(ctx, t, messages, tools, t.config.MaxTokens)
+		reply, err := p.complete(ctx, t, messages, tools, t.config.MaxTokens, progress)
 		if err != nil {
 			if slices.ContainsFunc(t.parts, isAttachmentPart) && (errors.Is(err, httpStatus(400)) || errors.Is(err, httpStatus(413))) {
 				return chatAnswer{}, "attachment", errors.New("attachment_model_rejected")
 			}
 			return chatAnswer{}, "model", err
 		}
-		if text, ok := finalText(reply, 64<<10); ok {
+		content = append(content, reply.Content...)
+		if (reply.Finish == "stop" || reply.Finish == "refusal") && len(reply.Calls) == 0 {
 			if t.config.reasoningProvider() != "" {
 				reasoning.Final = reply.Reasoning
 			}
 			if reasoning.Final == nil && len(reasoning.Steps) == 0 {
 				reasoning = nil
 			}
-			if len(t.webSources) > 0 {
-				// Older conversations may still prompt the model to emit <ref> markers.
-				text = strings.TrimSpace(webReferencePattern.ReplaceAllString(text, ""))
-				if text == "" {
-					return chatAnswer{}, "model", errors.New("invalid_output")
-				}
-			}
-			return chatAnswer{text: text, reasoning: reasoning}, "", nil
+			return chatAnswer{content: content, reasoning: reasoning}, "", nil
 		}
 		if reply.Finish != "tool_calls" || len(reply.Calls) == 0 || len(tools) == 0 {
 			return chatAnswer{}, "model", errors.New("invalid_output")
@@ -354,10 +373,10 @@ func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelM
 		}
 		step := reasoningStep{Calls: reply.Calls}
 		if t.config.reasoningProvider() != "" {
-			step.Text, step.Reasoning = reply.Text, reply.Reasoning
+			step.Text, step.Reasoning = reply.CallText, reply.Reasoning
 		}
 		msg := step.assistantMessage()
-		msg.Items = reply.Items
+		msg.responseReplay = reply.responseReplay
 		messages = append(messages, msg)
 		for _, call := range reply.Calls {
 			result, err := p.invokeTool(ctx, t, call.ID, call.Function.Name, call.Function.Args)

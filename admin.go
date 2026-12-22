@@ -56,6 +56,8 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 		field(webFetchToolName, "独立网页读取", "checkbox", "仅 DeepSeek 使用独立 Fetch。GPT 忽略此项。"),
 		field(weatherToolName, "逐日天气", "checkbox", "查询中国大陆城市或区县未来七天内的天气。"),
 		field(scheduleToolName, "定时任务管理", "checkbox", "允许全体群成员和定时任务通过 AI 查看、创建、编辑、启停和删除本群所有任务。"),
+		field(imageGenerationToolName, "图片生成与编辑", "checkbox", "仅 GPT，默认关闭。开启后群聊和定时任务均可按需生图，可能额外计费。编辑原图需要开启图片理解。"),
+		field(codeInterpreterToolName, "代码执行与文件生成", "checkbox", "仅 GPT，默认关闭。开启后群聊和定时任务均可按需调用服务商托管的 Python 容器执行代码和生成文件，可能额外计费。"),
 		field("allow_attachments", "允许解析文件附件", "checkbox", "将 QQ 文件交给本群所选模型处理。GPT 可读多份文件，视频和较大音频需临时上传至模型服务。"),
 		field("allow_render", "允许图片渲染", "checkbox", "由模型决定是否将整篇回答排成一张图片。支持 Markdown 和数学公式，定时消息沿用本群设置。"))
 	schedules := scheduleFields()
@@ -209,7 +211,7 @@ func (p *assistant) testConnection(ctx context.Context, c *config, name string) 
 		p.mu.Unlock()
 		p.wait.Done()
 	}()
-	r, err := p.complete(cancelCtx, t, []modelMessage{{Role: "user", Content: "Reply with OK."}}, nil, min(c.MaxTokens, 512))
+	r, err := p.complete(cancelCtx, t, []modelMessage{{Role: "user", Content: "Reply with OK."}}, nil, min(c.MaxTokens, 512), nil)
 	if err != nil {
 		return "", fmt.Errorf("模型连接测试失败（%v）", err)
 	}
@@ -268,6 +270,9 @@ func (p *assistant) queryRuns(ctx context.Context, c *config, arg runSelector, d
 			r := l.Runs[i]
 			if r.inFlight() || !r.Created.Before(cutoff) {
 				status := r.Status
+				if len(r.Deliveries) > 0 {
+					status += fmt.Sprintf(" (已确认 %d/%d)", r.confirmedCount(), len(r.Deliveries))
+				}
 				if r.ChatFailure != "" {
 					status += " (chat failure)"
 				}

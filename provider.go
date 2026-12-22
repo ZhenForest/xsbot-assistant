@@ -21,12 +21,12 @@ type modelPart struct {
 }
 
 type modelMessage struct {
-	Role      string            `json:"role"`
-	Content   any               `json:"content"`
-	Reasoning *string           `json:"reasoning_content,omitempty"`
-	Calls     []toolCall        `json:"tool_calls,omitempty"`
-	Items     []json.RawMessage `json:"-"`
-	CallID    string            `json:"tool_call_id,omitempty"`
+	Role           string     `json:"role"`
+	Content        any        `json:"content"`
+	Reasoning      *string    `json:"reasoning_content,omitempty"`
+	Calls          []toolCall `json:"tool_calls,omitempty"`
+	responseReplay `json:"-"`
+	CallID         string `json:"tool_call_id,omitempty"`
 }
 
 type toolCall struct {
@@ -50,11 +50,12 @@ type toolFunction struct {
 }
 
 type modelReply struct {
-	Text      *string
+	Content   answerContent
+	CallText  *string
 	Reasoning *string
 	Calls     []toolCall
 	Finish    string
-	Items     []json.RawMessage
+	responseReplay
 }
 
 func (c modelProfile) reasoningProvider() string {
@@ -127,7 +128,7 @@ func (p *assistant) postJSON(ctx context.Context, endpoint, key string, body, re
 	return nil
 }
 
-func (p *assistant) complete(ctx context.Context, t *task, msgs []modelMessage, tools []modelTool, maxTokens int) (modelReply, error) {
+func (p *assistant) complete(ctx context.Context, t *task, msgs []modelMessage, tools []modelTool, maxTokens int, progress func(string)) (modelReply, error) {
 	var reply modelReply
 	if t.run.Usage.Model >= 4 {
 		return reply, errors.New("generation_budget_exhausted")
@@ -149,7 +150,7 @@ func (p *assistant) complete(ctx context.Context, t *task, msgs []modelMessage, 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if c.Protocol == "responses" {
-		return p.completeResponses(ctx, t, msgs, tools, maxTokens)
+		return p.completeResponses(ctx, t, msgs, tools, maxTokens, progress)
 	}
 	if c.Protocol != "deepseek" {
 		return reply, errors.New("unsupported_protocol")
@@ -212,9 +213,23 @@ func (p *assistant) completeDeepSeek(ctx context.Context, t *task, msgs []modelM
 	}
 	choice := res.Choices[0]
 	reply = modelReply{
-		Text: choice.Message.Content, Reasoning: choice.Message.Reasoning, Calls: choice.Message.Calls, Finish: choice.Finish,
+		Reasoning: choice.Message.Reasoning, Calls: choice.Message.Calls, Finish: choice.Finish,
 	}
 	switch reply.Finish {
+	case "tool_calls":
+		reply.CallText = choice.Message.Content
+	case "stop":
+		if choice.Message.Content != nil {
+			text := strings.TrimSpace(*choice.Message.Content)
+			if len(t.webSources) > 0 {
+				// Older conversations can prompt DeepSeek to emit obsolete <ref> markers.
+				if len(text) > answerTextLimit {
+					return modelReply{}, errors.New("invalid_output")
+				}
+				text = strings.TrimSpace(webReferencePattern.ReplaceAllString(text, ""))
+			}
+			reply.Content = answerContent{{Text: text}}
+		}
 	case "length":
 		return modelReply{}, errors.New("output_or_context_limit")
 	case "content_filter":
@@ -224,10 +239,10 @@ func (p *assistant) completeDeepSeek(ctx context.Context, t *task, msgs []modelM
 }
 
 func finalText(reply modelReply, limit int) (string, bool) {
-	if reply.Finish != "stop" || len(reply.Calls) != 0 || reply.Text == nil {
+	if reply.Finish != "stop" || len(reply.Calls) != 0 || len(reply.Content) != 1 || reply.Content[0].Image != nil || reply.Content[0].File != nil {
 		return "", false
 	}
-	text := strings.TrimSpace(*reply.Text)
+	text := reply.Content[0].Text
 	return text, text != "" && len(text) <= limit
 }
 

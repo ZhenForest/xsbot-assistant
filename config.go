@@ -142,6 +142,8 @@ type groupForm struct {
 	Search      *bool   `json:"web_search,omitempty"`
 	Fetch       *bool   `json:"web_fetch,omitempty"`
 	Weather     *bool   `json:"get_weather,omitempty"`
+	Images      *bool   `json:"image_generation,omitempty"`
+	Code        *bool   `json:"code_interpreter,omitempty"`
 }
 
 // These fields shadow the embedded groups and tools fields at the JSON boundary.
@@ -153,8 +155,8 @@ type managementForm struct {
 
 func (g groupForm) toolFields() map[string]*bool {
 	return map[string]*bool{
-		scheduleToolName:  g.Schedule,
-		webSearchToolName: g.Search, webFetchToolName: g.Fetch, weatherToolName: g.Weather,
+		scheduleToolName: g.Schedule, webSearchToolName: g.Search, webFetchToolName: g.Fetch,
+		weatherToolName: g.Weather, imageGenerationToolName: g.Images, codeInterpreterToolName: g.Code,
 	}
 }
 
@@ -163,8 +165,7 @@ func (f configForm) MarshalJSON() ([]byte, error) {
 	for i, group := range f.Groups {
 		row := groupForm{
 			groupSettings: group, Schedule: new(bool),
-
-			Search: new(bool), Fetch: new(bool), Weather: new(bool),
+			Search: new(bool), Fetch: new(bool), Weather: new(bool), Images: new(bool), Code: new(bool),
 		}
 		fields := row.toolFields()
 		for _, name := range tokens(group.Tools) {
@@ -356,6 +357,10 @@ func asciiToken(s string, limit int) bool {
 
 func (p *assistant) validateTools(s string) bool {
 	for _, name := range tokens(s) {
+		// Hosted tools have no local registration; the protocol gates them at request time.
+		if isResponsesOnlyTool(name) {
+			continue
+		}
 		if _, ok := p.tools[name]; !ok {
 			return false
 		}

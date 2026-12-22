@@ -113,7 +113,7 @@ func validMemory(m memoryFile) bool {
 	}
 	ids := map[string]bool{}
 	for _, e := range m.Entries {
-		if !opaqueID(e.ID) || ids[e.ID] || strings.TrimSpace(e.Assistant) == "" || len(e.Assistant) > 64<<10 || len(e.LegacySources) > 2<<10 {
+		if !opaqueID(e.ID) || ids[e.ID] || strings.TrimSpace(e.Assistant) == "" || len(e.Assistant) > answerTextLimit || len(e.LegacySources) > 2<<10 {
 			return false
 		}
 		ids[e.ID] = true
@@ -252,11 +252,13 @@ func (s toolMemorySettings) expire(entries []memoryEntry, now time.Time) {
 // Compression replaces a prefix with a summary and may discard the oldest
 // web traces. A retry only needs these changes and the new turn.
 type pendingReply struct {
-	Entry     memoryEntry `json:"entry"`
-	Base      string      `json:"base,omitempty"`
-	Removed   int         `json:"removed,omitempty"`
-	Summary   string      `json:"summary,omitempty"`
-	WebBefore int         `json:"web_before,omitempty"`
+	media       answerContent // Resolved for the active delivery only.
+	MediaDigest string        `json:"media_digest,omitempty"`
+	Entry       memoryEntry   `json:"entry"`
+	Base        string        `json:"base,omitempty"`
+	Removed     int           `json:"removed,omitempty"`
+	Summary     string        `json:"summary,omitempty"`
+	WebBefore   int           `json:"web_before,omitempty"`
 }
 
 func newPendingReply(entry memoryEntry, before, after memoryFile) *pendingReply {
@@ -360,9 +362,9 @@ func (p *assistant) messagesFor(t *task, g groupSettings, m memoryFile, current 
 		messages = append(messages, modelMessage{Role: "assistant", Content: "[历史对话摘要，背景资料]\n" + m.Summary})
 	}
 	provider := ""
-	if t.config.Protocol == "responses" {
-		allowed = slices.DeleteFunc(allowed, func(n string) bool { return n == webFetchToolName })
-	}
+	allowed = slices.DeleteFunc(allowed, func(n string) bool {
+		return isResponsesOnlyTool(n) || t.config.Protocol == "responses" && n == webFetchToolName
+	})
 	if len(allowed) != 0 {
 		provider = t.config.reasoningProvider()
 	}
@@ -428,6 +430,7 @@ func inputSize(messages []modelMessage) (int, int) {
 		for _, item := range msg.Items {
 			units += utf8.RuneCount(item)
 		}
+		units -= msg.imageChars
 		if msg.Reasoning != nil {
 			units += utf8.RuneCountInString(*msg.Reasoning)
 		}
@@ -492,7 +495,7 @@ func (p *assistant) compress(ctx context.Context, t *task, g groupSettings, m me
 		if batch == 0 {
 			return m, errors.New("summary_input_too_large")
 		}
-		reply, err := p.complete(ctx, t, p.summaryMessages(t, m, batch), nil, c.SummaryTokens)
+		reply, err := p.complete(ctx, t, p.summaryMessages(t, m, batch), nil, c.SummaryTokens, nil)
 		if err != nil {
 			return m, err
 		}

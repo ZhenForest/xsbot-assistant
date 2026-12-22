@@ -253,7 +253,7 @@ func TestResponsesPCMAndVideoAuthorization(t *testing.T) {
 			t.Fatal("guessed PCM format")
 		}
 	}
-	if _, err := parseResponses(strings.NewReader(`{"status":"completed","output":[{"type":"video_read_call"}]}`), false, false, &usage{}); err == nil {
+	if _, err := parseResponses(strings.NewReader(`{"status":"completed","output":[{"type":"video_read_call"}]}`), responseOptions{}, &usage{}); err == nil {
 		t.Fatal("unauthorized video read")
 	}
 }

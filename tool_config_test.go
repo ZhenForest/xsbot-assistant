@@ -47,7 +47,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 				}
 			}
 		}
-		if !slices.Equal(fields, []string{webSearchToolName, webFetchToolName, weatherToolName, scheduleToolName}) {
+		if !slices.Equal(fields, []string{webSearchToolName, webFetchToolName, weatherToolName, scheduleToolName, imageGenerationToolName, codeInterpreterToolName}) {
 			t.Fatalf("tool checkboxes: %v", fields)
 		}
 		var values map[string]any
@@ -69,7 +69,9 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	second := rows[1].(map[string]any)
 	if _, ok := first["tools"]; ok || first[weatherToolName] != true || first[webFetchToolName] != true || first[webSearchToolName] != false ||
 		first[scheduleToolName] != false || second[weatherToolName] != false || second[webFetchToolName] != false ||
-		second[scheduleToolName] != false || second[webSearchToolName] != true {
+		second[scheduleToolName] != false || second[webSearchToolName] != true ||
+		first[imageGenerationToolName] != false || second[imageGenerationToolName] != false ||
+		first[codeInterpreterToolName] != false || second[codeInterpreterToolName] != false {
 		t.Fatalf("bad preselection: %v", rows)
 	}
 	if first["allow_render"] != false {
@@ -79,12 +81,14 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	first[webSearchToolName] = true
 	first[scheduleToolName] = true
 	first[webFetchToolName] = false
+	first[imageGenerationToolName] = true
+	first[codeInterpreterToolName] = true
 	if err := save(rev, values); err != nil {
 		t.Fatal(err)
 	}
 	before := legacy.Groups[0]
 	before.AllowRender = true
-	before.Tools = "get_weather,manage_schedule,web_search"
+	before.Tools = "code_interpreter,get_weather,image_generation,manage_schedule,web_search"
 	stored, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +101,8 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	p = pluginForTest(t, h, nil, nil)
 	rev, values, rows = read()
 	first = rows[0].(map[string]any)
-	if first[webSearchToolName] != true || first[scheduleToolName] != true || first[webFetchToolName] != false || first["allow_render"] != true {
+	if first[webSearchToolName] != true || first[scheduleToolName] != true || first[webFetchToolName] != false || first["allow_render"] != true ||
+		first[imageGenerationToolName] != true || first[codeInterpreterToolName] != true {
 		t.Fatalf("lost selection: %v", first)
 	}
 	delete(first, webSearchToolName)
@@ -107,6 +112,8 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	first[webSearchToolName] = false
 	first[scheduleToolName] = false
 	first[weatherToolName] = false
+	first[imageGenerationToolName] = false
+	first[codeInterpreterToolName] = false
 	first["tools"] = "web_fetch"
 	if err := save(rev, values); err == nil {
 		t.Fatal("accepted conflicting forms")
@@ -133,7 +140,8 @@ func TestGroupToolCheckboxes(t *testing.T) {
 
 func TestToolCheckboxCombinations(t *testing.T) {
 	p := newAssistant()
-	var names []string
+	// Hosted Responses tools have no local registration.
+	names := []string{imageGenerationToolName, codeInterpreterToolName}
 	for name := range p.tools {
 		names = append(names, name)
 	}
@@ -156,5 +164,14 @@ func TestToolCheckboxCombinations(t *testing.T) {
 		if err := json.Unmarshal(b, &got); err != nil || !slices.Equal(got.Groups, form.Groups) {
 			t.Fatalf("selection %v: %v, %v", enabled, got.Groups, err)
 		}
+		if !p.validateTools(want.Tools) {
+			t.Fatalf("selection %v rejected", enabled)
+		}
+	}
+	if p.validateTools("image_generation,unknown_tool") {
+		t.Fatal("accepted unknown tool name")
+	}
+	if p.validateTools("code_interpreter,unknown_tool") {
+		t.Fatal("accepted unknown tool name")
 	}
 }

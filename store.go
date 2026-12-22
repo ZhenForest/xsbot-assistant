@@ -124,6 +124,7 @@ type serverUsage struct {
 }
 
 type usage struct {
+	imageBytes      int
 	ScheduleWritten bool        `json:"schedule_written,omitempty"`
 	Input           int64       `json:"input_tokens,omitempty"`
 	Output          int64       `json:"output_tokens,omitempty"`
@@ -132,8 +133,19 @@ type usage struct {
 	Search          int         `json:"search_calls,omitempty"`
 	Fetch           int         `json:"fetch_calls,omitempty"`
 	Weather         int         `json:"weather_api_calls,omitempty"`
+	Images          int         `json:"image_generation_calls,omitempty"`
+	CodeCalls       int         `json:"code_interpreter_calls,omitempty"`
+	Files           int         `json:"generated_files,omitempty"`
 	Server          serverUsage `json:"server_tool_use,omitzero"`
 	ServerErrors    []string    `json:"server_tool_errors,omitempty"`
+}
+
+// Each confirmed message is a durable prefix of the plan. The first entry
+// can be the rich message (no filename). Later entries are standalone files.
+type deliveryRecord struct {
+	FileName  string    `json:"file_name,omitempty"`
+	MessageID string    `json:"message_id,omitempty"`
+	Confirmed time.Time `json:"confirmed_at,omitzero"`
 }
 
 type runRecord struct {
@@ -163,10 +175,20 @@ type runRecord struct {
 	Reason         string            `json:"reason,omitempty"`
 	ChatFailure    string            `json:"chat_failure,omitempty"`
 	Attempt        int               `json:"attempts"`
+	Deliveries     []deliveryRecord  `json:"deliveries,omitempty"`
 	MessageID      string            `json:"message_id,omitempty"`
 	Confirmed      time.Time         `json:"confirmed_at,omitzero"`
 	Memory         string            `json:"memory,omitempty"`
 	Usage          usage             `json:"usage"`
+}
+
+func (r runRecord) confirmedCount() int {
+	for i, item := range r.Deliveries {
+		if item.MessageID == "" {
+			return i
+		}
+	}
+	return len(r.Deliveries)
 }
 
 func (r runRecord) inFlight() bool {
@@ -256,13 +278,26 @@ func (p *assistant) addRun(l *ledger, r runRecord) bool {
 	return true
 }
 
-func (p *assistant) putRun(r runRecord) error {
+func (p *assistant) putRun(r runRecord) (err error) {
+	done := r.Notice || r.Status == "sent" || !r.inFlight()
+	if r.ScheduleID != "" && done {
+		defer func() {
+			if err == nil {
+				p.removeRetryMedia(r.ID)
+			}
+		}()
+	}
 	l, err := p.readLedger(r.Group)
 	if err != nil {
 		return err
 	}
-	if r.Status != "retry_wait" || r.Notice {
+	if done || (r.Status != "retry_wait" && len(r.Deliveries) <= 1) {
 		r.Pending, r.LegacyAnswer = nil, ""
+	} else if r.Pending != nil {
+		// The scheduler holds only the reference, never the resolved bytes.
+		pending := *r.Pending
+		pending.media = nil
+		r.Pending = &pending
 	}
 	index := slices.IndexFunc(l.Runs, func(old runRecord) bool { return old.ID == r.ID })
 	if index < 0 {
@@ -331,9 +366,17 @@ func (p *assistant) recoverLedger(group string, c *config) error {
 	}
 	for i := range l.Runs {
 		r := &l.Runs[i]
-		if r.Status == "retry_wait" && c.scheduleActive(r.ScheduleID, r.ScheduleRev) {
+		// Between two durable confirmations no SDK call is in flight. Resume
+		// the same attempt, including a retry that was queued before shutdown.
+		resume := (r.Status == "running" || r.Status == "claimed") && len(r.Deliveries) > 1 &&
+			r.Pending != nil && r.Pending.MediaDigest != "" && !r.Notice
+		if s, ok := c.schedule(r.ScheduleID); (r.Status == "retry_wait" || resume) && ok &&
+			s.Group == group && s.Enabled && s.Revision == r.ScheduleRev {
 			stat := p.progress[r.ScheduleID]
 			stat.update(*r)
+			if resume {
+				stat.Pending = r
+			}
 			p.progress[r.ScheduleID] = stat
 			continue
 		}

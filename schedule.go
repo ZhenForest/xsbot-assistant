@@ -84,6 +84,9 @@ func (p *assistant) sendFailureNotice(ctx context.Context, t *task) {
 		cause = "群消息未能发送"
 	}
 	msg := fmt.Sprintf("定时任务「%s」执行失败，已重试 3 次。%s。计划时间 %s，详情请查看运行记录。", firstNonempty(s.Name, s.ID[:8]), cause, t.run.Slot.In(loc).Format("2006-01-02 15:04 MST"))
+	if n := t.run.confirmedCount(); n > 0 {
+		msg = fmt.Sprintf("定时任务「%s」已确认发送 %d/%d 条消息，重试 3 次后仍未全部发出。计划时间 %s，详情请查看运行记录。", firstNonempty(s.Name, s.ID[:8]), n, len(t.run.Deliveries), t.run.Slot.In(loc).Format("2006-01-02 15:04 MST"))
+	}
 	p.stateMu.Lock()
 	if p.checkTask(ctx, t) != nil {
 		p.stateMu.Unlock()
@@ -180,7 +183,7 @@ func (p *assistant) tick(timers map[string]time.Time) {
 		if r := stat.Pending; r != nil {
 			if r.ScheduleRev == s.Revision && !r.RetryAt.After(now) {
 				next := *r
-				if !next.Notice {
+				if !next.Notice && next.Status == "retry_wait" {
 					next.Try++
 					next.PreviousUsage = append(slices.Clone(next.PreviousUsage), next.Usage)
 					next.Usage = usage{}
