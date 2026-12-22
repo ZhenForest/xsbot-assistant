@@ -526,14 +526,19 @@ func (p *assistant) SaveConfiguration(ctx context.Context, revision, values stri
 	now := p.now().UTC()
 	for i, row := range form.Schedules {
 		previous, existed := old.schedule(row.ID)
-		_, groupExists := c.group(row.Group)
-		_, groupExisted := old.group(row.Group)
+		group, groupExists := c.group(row.Group)
+		priorGroup, groupExisted := old.group(row.Group)
 		if row.Enabled && !groupExists && existed && previous.Group == row.Group && groupExisted {
 			row.Enabled = false
 		}
 		saved, err := p.prepareSchedule(row, previous, now)
 		if err != nil {
 			return fmt.Errorf("定时任务第 %d 项，%w", i+1, err)
+		}
+		// Persist revocation in the same atomic write as the permission change.
+		// Regranting a tool cannot revive work bound to the previous revision.
+		if saved.Enabled && saved.Revision == previous.Revision && permissionRemoved(priorGroup.Tools, group.Tools) {
+			saved.Revision = newID()
 		}
 		c.Schedules = append(c.Schedules, saved)
 	}

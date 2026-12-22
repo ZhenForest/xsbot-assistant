@@ -388,6 +388,9 @@ func (p *assistant) recoverLedger(group string, c *config) error {
 		switch {
 		case r.Status == "sending":
 			r.Status, r.Reason = "send_unknown", "interrupted_during_send"
+		case resume || r.Status == "retry_wait":
+			// The schedule was removed, disabled or revised before shutdown.
+			r.Status, r.Reason, r.RetryAt = "canceled", "schedule_changed", time.Time{}
 		case r.Memory == "memory_pending":
 			r.Memory = "memory_failed"
 			target, _ := groupTarget(r.Group)

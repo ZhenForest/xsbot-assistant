@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestHistoryConfigurationUpgradeAndLimits(t *testing.T) {
@@ -129,5 +130,64 @@ func TestChatUsesConfiguredHistoryAndSummaryBudgets(t *testing.T) {
 	saved, _, err := p.readMemory(message.Ref.Target)
 	if err != nil || len(saved.Entries) != 101 || saved.Entries[0].ID != stableID("history-0900") || saved.Summary != summary {
 		t.Fatalf("unexpected stored history: entries=%d, summary bytes=%d, err=%v", len(saved.Entries), len(saved.Summary), err)
+	}
+}
+
+func TestMemoryStorageAcrossProfiles(t *testing.T) {
+	h := &fakeHost{dir: t.TempDir()}
+	p := pluginForTest(t, h, nil, nil)
+	target := groupMessage(1, "question").Ref.Target
+	c := defaultConfig()
+	c.modelProfile = relayProfile()
+	m := emptyMemory()
+	m.Revision = newID()
+	reason := strings.Repeat("r", 16<<10)
+	for range 500 {
+		entry := historyEntry(p.now())
+		entry.Reasoning = &rememberedReasoning{Provider: defaultConfig().historyProvider(), Final: &reason}
+		m.Entries = append(m.Entries, entry)
+	}
+	raw, err := marshalMemory(m)
+	if err != nil || len(raw) >= memoryLimit {
+		t.Fatal(len(raw), err)
+	}
+	reason += strings.Repeat("x", (memoryLimit-len(raw))/len(m.Entries))
+	if err := p.writeMemory(target, m, nil); err != nil {
+		t.Fatal(err)
+	}
+	job := &task{config: &c, target: target}
+	before := m.Entries[0].ID
+	for n := 1; n <= 2; n++ {
+		next := historyEntry(p.now())
+		next.Assistant = strings.Repeat("a", 1024)
+		history, err := p.compress(t.Context(), job, groupSettings{}, m, next.User)
+		if err != nil || len(history.Entries) != len(m.Entries) {
+			t.Fatal("unexpected summary", err)
+		}
+		if err := p.appendMemory(target, history, next, c.ToolMemory); err != nil {
+			t.Fatal(err)
+		}
+		m, raw, err = p.readMemory(target)
+		if err != nil || len(raw) > memoryLimit || len(m.Entries) != 500+n || !m.contains(next.ID) ||
+			m.Entries[0].ID != before || m.Entries[0].Reasoning != nil || m.Entries[499].Reasoning == nil {
+			t.Fatalf("round %d: entries %d size %d err %v", n, len(m.Entries), len(raw), err)
+		}
+	}
+}
+
+func TestStorageSummaryPreservesVisibleTurns(t *testing.T) {
+	m := emptyMemory()
+	e := historyEntry(time.Now())
+	e.Assistant = strings.Repeat("<", 64<<10)
+	m.Entries = []memoryEntry{e}
+	if m.needsStorageSummary(e.User) {
+		t.Fatal("small history")
+	}
+	for len(m.Entries) < 21 {
+		e.ID = newID()
+		m.Entries = append(m.Entries, e)
+	}
+	if !m.needsStorageSummary(e.User) {
+		t.Fatal("escaped visible history was not counted")
 	}
 }

@@ -311,23 +311,29 @@ func (p *assistant) appendMemory(target sdk.Target, m memoryFile, entry memoryEn
 	if len(b) <= memoryLimit {
 		return p.writeMemoryBytes(target, b, old)
 	}
-	// Evict whole web exchanges, oldest first, without losing visible answers.
+	// Drop complete optional traces oldest first. Never split a call/result
+	// pair or discard a visible turn to accommodate private model state.
 	size := len(b)
-	for i, e := range m.Entries {
-		if e.Web == nil {
+	for i := range m.Entries {
+		e := &m.Entries[i]
+		if e.Web == nil && e.Reasoning == nil {
 			continue
 		}
-		raw, err := json.Marshal(e.Web)
+		before, err := json.Marshal(e)
 		if err != nil {
 			return err
 		}
-		size -= len(raw) + len(`,"native_web":`)
-		m.Entries[i].Web = nil
+		e.Web, e.Reasoning = nil, nil
+		after, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		size -= len(before) - len(after)
 		if size <= memoryLimit {
 			return p.writeMemory(target, m, old)
 		}
 	}
-	return errors.New("state exceeds size limit")
+	return errStateTooLarge
 }
 
 func (p *assistant) invalidateGroup(id string) {
@@ -478,9 +484,24 @@ func (c *config) fitsInput(messages []modelMessage) bool {
 	return units <= c.InputBudget && images <= deepSeekImageCount
 }
 
+// Only the visible exchange must fit. Count escaped JSON, including the
+// current question, and reserve the worst case for a 64 KiB text answer.
+func (m memoryFile) needsStorageSummary(current []memoryPart) bool {
+	entries := make([]memoryEntry, len(m.Entries), len(m.Entries)+1)
+	copy(entries, m.Entries)
+	for i := range entries {
+		entries[i].Web, entries[i].Reasoning = nil, nil
+	}
+	m.Entries = append(entries, memoryEntry{Kind: "chat", User: current})
+	data, err := json.Marshal(m)
+	// The run ID, confirmed timestamp and revision need less than 256 bytes.
+	return err != nil || len(data)+6*answerTextLimit+256 > memoryLimit
+}
+
 func (p *assistant) compress(ctx context.Context, t *task, g groupSettings, m memoryFile, current []memoryPart) (memoryFile, error) {
 	c := t.config
-	for len(m.Entries) >= c.MaxRounds || !c.fitsInput(p.messagesFor(t, g, m, current)) {
+	for len(m.Entries) >= c.MaxRounds || !c.fitsInput(p.messagesFor(t, g, m, current)) ||
+		(len(m.Entries) > c.KeepRounds && m.needsStorageSummary(current)) {
 		older := len(m.Entries) - c.KeepRounds
 		if older <= 0 || t.run.Usage.Model >= 3 {
 			if i := slices.IndexFunc(m.Entries, func(e memoryEntry) bool { return e.Web != nil }); i >= 0 {

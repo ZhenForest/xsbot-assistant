@@ -142,13 +142,13 @@ func scheduledFileTask(t *testing.T, h *fakeHost) (*assistant, *scheduleClock, *
 }
 
 func TestScheduledFileDelivery(t *testing.T) {
-	for _, mode := range []string{"restart", "unknown", "corrupt", "revoked", "exhausted", "staging_failure"} {
+	for _, mode := range []string{"restart", "unknown", "corrupt", "revoked", "regrant", "timeout_before_write", "exhausted", "staging_failure"} {
 		t.Run(mode, func(t *testing.T) {
 			var sends atomic.Int32
 			h := &fakeHost{dir: t.TempDir(), send: func(target sdk.Target) (sdk.SendResult, error) {
 				n := sends.Add(1)
-				if n == 3 && mode == "unknown" {
-					return sdk.SendResult{}, &sdk.Error{Kind: sdk.Timeout}
+				if n == 3 && (mode == "unknown" || mode == "timeout_before_write") {
+					return sdk.SendResult{}, &sdk.Error{Kind: sdk.Timeout, NotSubmitted: mode == "timeout_before_write"}
 				}
 				if n == 3 || mode == "exhausted" && n >= 4 && n <= 6 {
 					return sdk.SendResult{}, &sdk.Error{Kind: sdk.Unavailable}
@@ -194,8 +194,22 @@ func TestScheduledFileDelivery(t *testing.T) {
 					if err := os.WriteFile(path, []byte("bad"), 0600); err != nil {
 						t.Fatal(err)
 					}
-				case "revoked":
+				case "timeout_before_write":
+					want, status = 5, "sent"
+				case "revoked", "regrant":
 					configureTest(t, p, func(f *configForm) { f.Groups[0].Tools = "" })
+					if mode == "regrant" {
+						c := configureTest(t, p, func(f *configForm) { f.Groups[0].Tools = codeInterpreterToolName })
+						s := c.Schedules[0]
+						if s.ID != sid || s.Revision == job.run.ScheduleRev || !s.Enabled || !s.Anchor.Equal(job.config.Schedules[0].Anchor) {
+							t.Fatal("grant restored the old revision or reset the schedule")
+						}
+						closeTestPlugin(t, p)
+						p = pluginForTest(t, h, clock.now, func(*http.Request) (*http.Response, error) {
+							t.Error("restarted revoked task")
+							return nil, fmt.Errorf("offline")
+						})
+					}
 				case "exhausted":
 					for n := 2; n <= 3; n++ {
 						clock.advance(p, 30)
@@ -218,7 +232,7 @@ func TestScheduledFileDelivery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode == "restart" {
+			if mode == "restart" || mode == "timeout_before_write" {
 				if string(sent[3][0].File.Bytes) != "private-file-b" || sent[4][0].File.Name != "c.txt" || r.Attempt != 5 || r.Try != 2 ||
 					r.confirmedCount() != 4 || len(m.Entries) != 1 || r.Memory != "memory_committed" {
 					t.Fatal(r, m, sent)

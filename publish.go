@@ -119,6 +119,15 @@ func sendStatus(target sdk.Target, result sdk.SendResult, err error) (string, st
 		}
 		return "send_unknown", "invalid_send_result"
 	}
+	var failure *sdk.Error
+	if errors.As(err, &failure) && failure.NotSubmitted {
+		switch failure.Kind {
+		case sdk.Canceled:
+			return "canceled", "send_canceled"
+		case sdk.Timeout:
+			return "failed", "send_timeout_before_submit"
+		}
+	}
 	if sdk.HasKind(err, sdk.Unavailable) {
 		return "send_unavailable", "connection_unavailable"
 	}
