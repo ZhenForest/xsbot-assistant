@@ -211,11 +211,11 @@ func (p *assistant) testConnection(ctx context.Context, c *config, name string) 
 		p.mu.Unlock()
 		p.wait.Done()
 	}()
-	r, err := p.complete(cancelCtx, t, []modelMessage{{Role: "user", Content: "Reply with OK."}}, nil, min(c.MaxTokens, 512), 1, nil)
+	r, err := p.completeText(cancelCtx, t, conversation{current: []memoryPart{{Type: "text", Text: "Reply with OK."}}}, min(c.MaxTokens, 512), 1, 16<<10)
 	if err != nil {
 		return "", fmt.Errorf("模型连接测试失败（%v）", err)
 	}
-	if _, ok := finalText(r, 16<<10); !ok {
+	if r == "" {
 		return "", errors.New("模型连接已建立，测试回复格式无效")
 	}
 	return fmt.Sprintf("模型连接成功。输入 %d Token，输出 %d Token。", t.run.Usage.Input, t.run.Usage.Output), nil

@@ -272,10 +272,20 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 	if err != nil {
 		return nil, "summary", err
 	}
-	messages := p.messagesFor(t, g, history, current)
-	tools := p.modelTools(t.config, g.Tools)
-	reply, phase, err := p.chatResponse(ctx, t, messages, tools)
+	c := chatConversation(t, g, history, current)
+	var reply chatAnswer
+	switch t.config.Protocol {
+	case "responses":
+		reply, phase, err = p.responsesChat(ctx, t, c)
+	case "deepseek":
+		reply, phase, err = p.deepSeekChat(ctx, t, c)
+	default:
+		return nil, "model", errors.New("unsupported_protocol")
+	}
 	if err != nil {
+		if phase == "model" && slices.ContainsFunc(t.parts, isAttachmentPart) && (errors.Is(err, httpStatus(400)) || errors.Is(err, httpStatus(413))) {
+			return nil, "attachment", errors.New("attachment_model_rejected")
+		}
 		return nil, phase, err
 	}
 	// Preserve the question, attachment label and visible reply. The file
@@ -328,65 +338,4 @@ func (p *assistant) chatFailure(ctx context.Context, t *task, phase string, err 
 type chatAnswer struct {
 	content   answerContent
 	reasoning *rememberedReasoning
-}
-
-func (p *assistant) chatResponse(ctx context.Context, t *task, messages []modelMessage, tools []modelTool) (chatAnswer, string, error) {
-	reasoning := &rememberedReasoning{Provider: t.config.historyProvider()}
-	var content answerContent
-	progress := func(text string) { p.sendProgress(ctx, t, text) }
-	for t.run.Usage.Model < modelCallLimit {
-		if !t.config.fitsInput(messages) {
-			return chatAnswer{}, "model", errors.New("input_budget_exhausted")
-		}
-		reply, err := p.complete(ctx, t, messages, tools, t.config.MaxTokens, modelCallLimit, progress)
-		if err != nil {
-			if slices.ContainsFunc(t.parts, isAttachmentPart) && (errors.Is(err, httpStatus(400)) || errors.Is(err, httpStatus(413))) {
-				return chatAnswer{}, "attachment", errors.New("attachment_model_rejected")
-			}
-			return chatAnswer{}, "model", err
-		}
-		content = append(content, reply.Content...)
-		if (reply.Finish == "stop" || reply.Finish == "refusal") && len(reply.Calls) == 0 {
-			if t.config.reasoningProvider() != "" {
-				reasoning.Final = reply.Reasoning
-			}
-			if reasoning.Final == nil && len(reasoning.Steps) == 0 {
-				reasoning = nil
-			}
-			return chatAnswer{content: content, reasoning: reasoning}, "", nil
-		}
-		if reply.Finish != "tool_calls" || len(reply.Calls) == 0 || len(tools) == 0 {
-			return chatAnswer{}, "model", errors.New("invalid_output")
-		}
-		if t.run.Usage.Model >= modelCallLimit || len(reply.Calls) > 3 {
-			return chatAnswer{}, "tool", errors.New("tool_budget_exhausted")
-		}
-		ids := map[string]bool{}
-		for _, call := range reply.Calls {
-			declared := slices.ContainsFunc(tools, func(t modelTool) bool {
-				return t.Function != nil && t.Function.Name == call.Function.Name
-			})
-			if !declared || call.Type != "function" || ids[call.ID] || !validToolCallID(call.ID) {
-				return chatAnswer{}, "tool", errors.New("invalid_tool_call")
-			}
-			ids[call.ID] = true
-		}
-		step := reasoningStep{Calls: reply.Calls}
-		if t.config.reasoningProvider() != "" {
-			step.Text, step.Reasoning = reply.CallText, reply.Reasoning
-		}
-		msg := step.assistantMessage()
-		msg.responseReplay = reply.responseReplay
-		messages = append(messages, msg)
-		for _, call := range reply.Calls {
-			result, err := p.invokeTool(ctx, t, call.ID, call.Function.Name, call.Function.Args)
-			if err != nil {
-				return chatAnswer{}, "tool", err
-			}
-			messages = append(messages, modelMessage{Role: "tool", CallID: call.ID, Content: result})
-			step.Results = append(step.Results, result)
-		}
-		reasoning.Steps = append(reasoning.Steps, step)
-	}
-	return chatAnswer{}, "model", errors.New("generation_budget_exhausted")
 }

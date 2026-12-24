@@ -61,23 +61,54 @@ func isResponsesOnlyTool(name string) bool {
 	return name == imageGenerationToolName || name == codeInterpreterToolName
 }
 
-func (p *assistant) modelTools(c *config, names string) []modelTool {
-	out := make([]modelTool, 0)
-	for _, name := range tokens(names) {
-		if c.Protocol == "responses" {
-			switch name {
-			case webSearchToolName, imageGenerationToolName, codeInterpreterToolName:
-				out = append(out, modelTool{Type: name})
-				continue
-			case webFetchToolName:
-				continue
-			}
-		}
-		if t, ok := p.tools[name]; ok {
-			out = append(out, modelTool{Type: "function", Function: &t.spec})
-		}
+type toolFunction struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Schema      json.RawMessage `json:"parameters"`
+}
+
+type functionCall struct {
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// A hosted search and a local search have different execution and history.
+func (p *assistant) localTool(c *config, name string) (registeredTool, bool) {
+	if c.Protocol == "responses" && (name == webSearchToolName || name == webFetchToolName) {
+		return registeredTool{}, false
 	}
-	return out
+	tool, ok := p.tools[name]
+	return tool, ok
+}
+
+func (p *assistant) replayable(c *config, allowed []string, name string) bool {
+	tool, ok := p.localTool(c, name)
+	return ok && tool.readOnly && slices.Contains(allowed, name)
+}
+
+// Validate the whole batch before the first side effect.
+func (p *assistant) runFunctions(ctx context.Context, t *task, allowed []string, calls []functionCall) ([]string, error) {
+	if t.run.Usage.Model >= modelCallLimit || len(calls) > 3 {
+		return nil, errors.New("tool_budget_exhausted")
+	}
+	ids := map[string]bool{}
+	for _, c := range calls {
+		_, registered := p.localTool(t.config, c.Name)
+		if !registered || !slices.Contains(allowed, c.Name) || ids[c.CallID] || !validToolCallID(c.CallID) {
+			return nil, errors.New("invalid_tool_call")
+		}
+		ids[c.CallID] = true
+	}
+	results := make([]string, len(calls))
+	for i, c := range calls {
+		result, err := p.invokeTool(ctx, t, c.CallID, c.Name, c.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		results[i] = result
+	}
+	return results, nil
 }
 
 // Describe effective capabilities without changing the provider's tool declarations.

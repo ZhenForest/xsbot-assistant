@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color/palette"
@@ -84,8 +85,11 @@ func TestInputProtocolSeparation(t *testing.T) {
 	if phase != "attachment" || err == nil || err.Error() != "too_many_attachments" {
 		t.Fatal("DeepSeek multiple-file guard changed")
 	}
-	if _, _, err := responsesInput([]modelMessage{{Role: "user", Content: []modelPart{{Type: "file", File: "file-api-abc"}}}}); err == nil {
-		t.Fatal("foreign file IDs accepted")
+	c.modelProfile = relayProfile()
+	input := p.responsesInput(&task{config: &c}, conversation{current: []memoryPart{{Type: "attachment", Text: "document", Payload: "file-api-abc"}}})
+	raw, err := json.Marshal(input.items)
+	if err != nil || bytes.Contains(raw, []byte("file-api-abc")) || !bytes.Contains(raw, []byte("document")) {
+		t.Fatal("foreign file ID or missing attachment label", string(raw), err)
 	}
 	for _, ext := range strings.Fields("doc ppt xls") {
 		if _, err := inspectDeepSeekAttachment("sample."+ext, []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")); err != nil {

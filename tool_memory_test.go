@@ -117,7 +117,17 @@ func TestLegacyWeatherHistoryKeepsOriginalAnswer(t *testing.T) {
 				cfg.modelProfile = relayProfile()
 			}
 			m := memoryFile{Entries: []memoryEntry{e}}
-			msgs := p.messagesFor(&task{config: &cfg}, g, m, current)
+			job := &task{config: &cfg}
+			conv := chatConversation(job, g, m, current)
+			if mode == "responses" {
+				in := p.responsesInput(job, conv)
+				answer := in.items[len(in.items)-2].(map[string]string)
+				if answer["role"] != "assistant" || answer["content"] != e.Assistant || len(answer) != 2 {
+					t.Fatal(answer)
+				}
+				return
+			}
+			msgs := p.deepSeekMessages(job, conv)
 			answer := msgs[len(msgs)-2]
 			if answer.Role != "assistant" || answer.Content != e.Assistant || (answer.Reasoning != nil) != (mode == "same") {
 				t.Fatalf("unexpected history answer: %+v", answer)
@@ -271,7 +281,7 @@ func TestExpiredToolReplayBeforeBudgetAndAfterRestart(t *testing.T) {
 	tr := func(r *http.Request) (*http.Response, error) {
 		models.Add(1)
 		var req struct {
-			Messages []modelMessage `json:"messages"`
+			Messages []deepSeekMessage `json:"messages"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			return nil, err
@@ -315,7 +325,7 @@ func TestToolMemoryZeroKeepsLiveResult(t *testing.T) {
 			return jsonResponse(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"live","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"test\"}"}}]}}]}`), nil
 		}
 		var req struct {
-			Messages []modelMessage `json:"messages"`
+			Messages []deepSeekMessage `json:"messages"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			return nil, err

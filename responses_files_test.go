@@ -114,7 +114,7 @@ func TestResponsesCodeInterpreterContinuation(t *testing.T) {
 func TestResponsesCodeInterpreterEligibility(t *testing.T) {
 	denied := newAssistant()
 	deep := defaultConfig()
-	if len(denied.modelTools(&deep, codeInterpreterToolName)) != 0 || toolPrompt(&deep, []string{codeInterpreterToolName}) != "" {
+	if len(denied.deepSeekTools([]string{codeInterpreterToolName})) != 0 || toolPrompt(&deep, []string{codeInterpreterToolName}) != "" {
 		t.Fatal("DeepSeek exposed Code Interpreter")
 	}
 	file := artifactMessage("[表格](sandbox:/mnt/data/a.csv)", "cfile_1")

@@ -99,13 +99,6 @@ func (p *assistant) imageValue(t *task, part memoryPart, current bool) string {
 	return ""
 }
 
-func (p *assistant) modelContent(t *task, parts []memoryPart, current bool) any {
-	if t.config.Protocol == "responses" {
-		return p.responsesContent(t, parts, current)
-	}
-	return p.deepSeekContent(t, parts, current)
-}
-
 func (p *assistant) mediaData(ctx context.Context, token string, limit int64) ([]byte, error) {
 	if token == "" {
 		return nil, errors.New("media_reference_missing")

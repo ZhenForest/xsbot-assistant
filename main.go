@@ -18,7 +18,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.9.3",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.9.4",
 	Description: "群聊、图文回复、文件生成、工具调用与定时群消息",
 }
 
@@ -465,7 +465,7 @@ func (p *assistant) checkTaskLocked(t *task) error {
 }
 
 func (p *assistant) toolAllowed(t *task, name string) bool {
-	if isResponsesOnlyTool(name) || t.config.Protocol == "responses" && (name == webFetchToolName || name == webSearchToolName) {
+	if _, ok := p.localTool(t.config, name); !ok {
 		return false
 	}
 	return p.toolGranted(t, name)

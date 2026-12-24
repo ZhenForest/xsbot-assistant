@@ -14,9 +14,19 @@ const generatedMediaBytes = 20 << 20 // All decoded images and generated files f
 
 // Keep raw items for stateless continuation. Image bytes count against
 // the request body limit, not the local text estimate.
-type responseReplay struct {
+type responseReply struct {
+	Content    answerContent
+	Calls      []functionCall
+	Refused    bool
 	Items      []json.RawMessage
 	imageChars int
+}
+
+func (r responseReply) finalText(limit int) string {
+	if r.Refused || len(r.Calls) != 0 {
+		return ""
+	}
+	return r.Content.singleText(limit)
 }
 
 // Only capabilities declared on this request may produce hosted results.
@@ -37,9 +47,7 @@ type responseMessage struct {
 
 type responseItem struct {
 	responseMessage
-	Name         string          `json:"name"`
-	CallID       string          `json:"call_id"`
-	Arguments    string          `json:"arguments"`
+	functionCall
 	Execution    string          `json:"execution"`
 	Action       json.RawMessage `json:"action"`
 	Result       string          `json:"result"`
@@ -84,41 +92,41 @@ func streamProgress(send func(string)) func(int, json.RawMessage) {
 	}
 }
 
-func parseResponses(raw io.Reader, opts responseOptions, u *usage) (modelReply, error) {
+func parseResponses(raw io.Reader, opts responseOptions, u *usage) (responseReply, error) {
 	res, err := completedEnvelope(raw, opts)
 	if err != nil {
-		return modelReply{}, err
+		return responseReply{}, err
 	}
 	if res.Usage.Input < 0 || res.Usage.Output < 0 || res.Usage.Input > 1<<32 || res.Usage.Output > 1<<32 {
-		return modelReply{}, errors.New("response_invalid")
+		return responseReply{}, errors.New("response_invalid")
 	}
 	u.Input += res.Usage.Input
 	u.Output += res.Usage.Output
 
-	var reply modelReply
+	var reply responseReply
 	var messages []responseItem
 	explicit := false
 	for _, rawItem := range res.Output {
 		var v responseItem
 		if json.Unmarshal(rawItem, &v) != nil {
-			return modelReply{}, errors.New("response_invalid")
+			return responseReply{}, errors.New("response_invalid")
 		}
 		switch v.Type {
 		case "reasoning", "reasoning_deadline", "current_time_reminder":
 			// Opaque, never visible. Preserve original bytes for tool continuation.
 		case "video_read_call", "video_read_call_output", "video_metadata_call", "video_metadata_call_output":
 			if !opts.video || (v.Execution != "" && v.Execution != "server") {
-				return modelReply{}, errors.New("unexpected_video_read")
+				return responseReply{}, errors.New("unexpected_video_read")
 			}
 		case "web_search_call":
 			if !opts.web {
-				return modelReply{}, errors.New("unexpected_web_search")
+				return responseReply{}, errors.New("unexpected_web_search")
 			}
 			var action struct {
 				Type string `json:"type"`
 			}
 			if len(v.Action) != 0 && json.Unmarshal(v.Action, &action) != nil {
-				return modelReply{}, errors.New("response_invalid")
+				return responseReply{}, errors.New("response_invalid")
 			}
 			switch action.Type {
 			case "search":
@@ -128,14 +136,12 @@ func parseResponses(raw io.Reader, opts responseOptions, u *usage) (modelReply, 
 			}
 		case "function_call":
 			if v.Status != "" && v.Status != "completed" {
-				return modelReply{}, errors.New("invalid_tool_call")
+				return responseReply{}, errors.New("invalid_tool_call")
 			}
-			call := toolCall{Type: "function", ID: v.CallID}
-			call.Function.Name, call.Function.Args = v.Name, v.Arguments
-			reply.Calls = append(reply.Calls, call)
+			reply.Calls = append(reply.Calls, v.functionCall)
 		case "message":
 			if v.Role != "assistant" || (v.Status != "" && v.Status != "completed") {
-				return modelReply{}, errors.New("response_invalid")
+				return responseReply{}, errors.New("response_invalid")
 			}
 			switch v.Phase {
 			case "commentary":
@@ -144,35 +150,33 @@ func parseResponses(raw io.Reader, opts responseOptions, u *usage) (modelReply, 
 				explicit = true
 			case "": // Older models and relays omit phase.
 			default:
-				return modelReply{}, errors.New("unexpected_message_phase")
+				return responseReply{}, errors.New("unexpected_message_phase")
 			}
 			messages = append(messages, v)
 		case "image_generation_call":
 			if !opts.images {
-				return modelReply{}, errors.New("unexpected_image_generation")
+				return responseReply{}, errors.New("unexpected_image_generation")
 			}
 			u.Images++
 			messages = append(messages, v)
 		case "code_interpreter_call":
 			if opts.code == nil {
-				return modelReply{}, errors.New("unexpected_code_interpreter")
+				return responseReply{}, errors.New("unexpected_code_interpreter")
 			}
 			u.CodeCalls++
 			if v.Status != "completed" || !containerToken(v.ContainerID) {
-				return modelReply{}, errors.New("code_interpreter_failed")
+				return responseReply{}, errors.New("code_interpreter_failed")
 			}
 			opts.code.remember(v.ContainerID)
 		default:
-			return modelReply{}, errors.New("unexpected_output_item")
+			return responseReply{}, errors.New("unexpected_output_item")
 		}
 	}
 
 	// A local call suspends the turn. Only completed images survive as
 	// deliverables; all items (including commentary) are replayed verbatim.
 	if len(reply.Calls) != 0 {
-		reply.Finish, reply.Items = "tool_calls", res.Output
-	} else {
-		reply.Finish = "stop"
+		reply.Items = res.Output
 	}
 	var texts []string
 	plain := false
@@ -187,7 +191,7 @@ func parseResponses(raw io.Reader, opts responseOptions, u *usage) (modelReply, 
 		if v.Type == "image_generation_call" {
 			image, err := v.image(generatedMediaBytes - u.imageBytes)
 			if err != nil {
-				return modelReply{}, err
+				return responseReply{}, err
 			}
 			u.imageBytes += len(image)
 			reply.imageChars += len(v.Result)
@@ -200,18 +204,18 @@ func parseResponses(raw io.Reader, opts responseOptions, u *usage) (modelReply, 
 		}
 		text, refusal, err := v.messageText()
 		if err != nil {
-			return modelReply{}, err
+			return responseReply{}, err
 		}
 		if refusal {
 			if len(reply.Calls) != 0 {
-				return modelReply{}, errors.New("invalid_tool_call")
+				return responseReply{}, errors.New("invalid_tool_call")
 			}
-			reply.Finish = "refusal"
+			reply.Refused = true
 		}
 		if len(reply.Calls) == 0 {
 			if opts.code != nil && !refusal {
 				if err := opts.code.collect(v.Content); err != nil {
-					return modelReply{}, err
+					return responseReply{}, err
 				}
 			}
 			texts = append(texts, text)
@@ -220,7 +224,7 @@ func parseResponses(raw io.Reader, opts responseOptions, u *usage) (modelReply, 
 	}
 	flush()
 	if len(reply.Calls) == 0 {
-		hasFiles := reply.Finish == "stop" && opts.code != nil && len(opts.code.files) > 0
+		hasFiles := !reply.Refused && opts.code != nil && len(opts.code.files) > 0
 		reply.Content = cleanFileLinks(reply.Content, hasFiles)
 	}
 	return reply, nil

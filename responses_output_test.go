@@ -61,7 +61,7 @@ func TestResponsesNoSnapshotProgress(t *testing.T) {
 		`data: {"type":"response.output_text.delta","delta":"ignore"}` + "\n\n" +
 			`data: {"type":"response.output_item.done","output_index":1,"item":` + finalItem + "}\n\n" + completedEvent} {
 		r, err := parseResponses(strings.NewReader(raw), responseOptions{progress: func(s string) { t.Error("unexpected progress", s) }}, &usage{})
-		if text, ok := finalText(r, 100); err != nil || !ok || text != "最终回答" {
+		if text := r.finalText(100); err != nil || text != "最终回答" {
 			t.Fatal(r, err)
 		}
 	}
@@ -116,7 +116,7 @@ func TestResponsesScheduledProgressRetry(t *testing.T) {
 }
 
 func TestResponsesOutputSemantics(t *testing.T) {
-	parse := func(items string) (modelReply, error) {
+	parse := func(items string) (responseReply, error) {
 		return parseResponses(strings.NewReader(`{"status":"completed","output":[`+items+`]}`), responseOptions{}, &usage{})
 	}
 	for _, item := range []string{
@@ -132,11 +132,11 @@ func TestResponsesOutputSemantics(t *testing.T) {
 	}
 	legacy := `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"旧格式"}]}`
 	r, err := parse(legacy + "," + finalItem)
-	if text, ok := finalText(r, 100); err != nil || !ok || text != "最终回答" {
+	if text := r.finalText(100); err != nil || text != "最终回答" {
 		t.Fatal(r, err)
 	}
 	r, err = parse(progressItem + "," + legacy + "," + legacy)
-	if text, ok := finalText(r, 100); err != nil || !ok || text != "旧格式\n旧格式" {
+	if text := r.finalText(100); err != nil || text != "旧格式\n旧格式" {
 		t.Fatal(r, err)
 	}
 	r, err = parse(progressItem)
@@ -144,7 +144,7 @@ func TestResponsesOutputSemantics(t *testing.T) {
 		t.Fatal("commentary became final", r, err)
 	}
 	r, err = parse(`{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"无法回答"}]}`)
-	if _, ok := finalText(r, 100); err != nil || ok || r.Finish != "refusal" || r.Content.historyText() != "无法回答" {
+	if err != nil || r.finalText(100) != "" || !r.Refused || r.Content.historyText() != "无法回答" {
 		t.Fatal(r, err)
 	}
 	r, err = parse(`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"[RENDER]\n甲😀乙","annotations":[{"type":"url_citation","end_index":11,"url":"https://example.org/x"},{"type":"file_citation","filename":"a.pdf","index":12,"file_id":"private-id"}]}]}`)
@@ -197,5 +197,28 @@ func TestResponsesProgressOnlyCompletedCommentary(t *testing.T) {
 		strings.NewReplacer(`"output_index":0`, `"output_index":2`, "msg_1", "msg_2", "正在查找", "查到了").Replace(progressEvent)
 	if _, err := parseResponses(strings.NewReader(events+completedEvent), responseOptions{progress: send}, &usage{}); err != nil || strings.Join(got, ",") != "正在查找,查到了" {
 		t.Fatal(got, err)
+	}
+}
+
+func TestResponsesMultipleCallsKeepItemOrder(t *testing.T) {
+	const output = `[` + progressItem + `,{"type":"reasoning","encrypted_content":"opaque"},{"type":"function_call","id":"fc_1","call_id":"first","name":"get_weather","arguments":"{}"},{"type":"function_call","id":"fc_2","call_id":"second","name":"get_weather","arguments":"{}"}]`
+	reply, err := parseResponses(strings.NewReader(`{"status":"completed","output":`+output+`}`), responseOptions{}, &usage{})
+	if err != nil || len(reply.Calls) != 2 || len(reply.Content) != 0 {
+		t.Fatal(reply, err)
+	}
+	var input responseInput
+	input.continueWith(reply, []string{"晴", "雨"})
+	if len(input.items) != 6 {
+		t.Fatal(input.items)
+	}
+	raw, err := json.Marshal(input.items[:4])
+	if err != nil || string(raw) != output {
+		t.Fatal("output items changed", string(raw), err)
+	}
+	for i, id := range []string{"first", "second"} {
+		result := input.items[4+i].(map[string]string)
+		if result["type"] != "function_call_output" || result["call_id"] != id || result["output"] != []string{"晴", "雨"}[i] {
+			t.Fatalf("wrong result at index %d: %v", i, result)
+		}
 	}
 }

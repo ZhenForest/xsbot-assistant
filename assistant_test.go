@@ -273,8 +273,8 @@ func TestThinkingToolHistoryAfterRestart(t *testing.T) {
 			return jsonResponse(`{"results":[{"url":"https://example.com/source","summary":"tool data"}]}`), nil
 		}
 		var request struct {
-			Messages []modelMessage `json:"messages"`
-			Tools    []modelTool    `json:"tools"`
+			Messages []deepSeekMessage `json:"messages"`
+			Tools    []deepSeekTool    `json:"tools"`
 			Thinking struct {
 				Type string `json:"type"`
 			} `json:"thinking"`

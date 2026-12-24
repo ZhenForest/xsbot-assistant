@@ -110,8 +110,10 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 		if strings.Contains(body, `"max_tool_calls"`) {
 			t.Error("relay rejects max_tool_calls on web search requests")
 		}
-		if strings.Contains(body, "web_fetch") || strings.Contains(body, "reasoning_content") {
-			t.Error("wrong format", body)
+		for _, bad := range []string{"web_fetch", "reasoning_content", `"tool_calls"`, `"tool_call_id"`, `"role":"tool"`, `"messages"`, `"function":{`} {
+			if strings.Contains(body, bad) {
+				t.Error("wrong format", bad, body)
+			}
 		}
 		if n == 1 {
 			return jsonResponse(progressEvent + "event: response.completed\ndata: " + `{"type":"response.completed","response":{"status":"completed","output":[` + progressItem + `,{"type":"reasoning","id":"rs_1","encrypted_content":"opaque-private","summary":[]},{"type":"function_call","id":"fc_1","call_id":"weather-one","name":"get_weather","arguments":"{}"}]}}` + "\n\n"), nil
@@ -255,17 +257,18 @@ func TestResponsesHistoryLimitsAndPrivateData(t *testing.T) {
 	p := newAssistant()
 	c := defaultConfig()
 	c.modelProfile = relayProfile()
-	e := historyEntry(p.now(), historyStep(weatherToolName, webFetchToolName))
+	e := historyEntry(p.now(), historyStep(weatherToolName, webFetchToolName, webSearchToolName))
 	private := "prior-private-text"
 	e.Reasoning.Steps[0].Text = &private
-	g := groupSettings{Tools: "get_weather,web_fetch"}
-	msgs := p.messagesFor(&task{config: &c}, g, memoryFile{Entries: []memoryEntry{e}}, []memoryPart{{Type: "text", Text: "next"}})
-	input, _, err := responsesInput(msgs)
+	g := groupSettings{Tools: "get_weather,web_fetch,web_search"}
+	job := &task{config: &c}
+	conv := chatConversation(job, g, memoryFile{Entries: []memoryEntry{e}}, []memoryPart{{Type: "text", Text: "next"}})
+	input := p.responsesInput(job, conv)
+	raw, err := json.Marshal(input.items)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(input)
-	for _, forbidden := range []string{"prior-private-text", "retained reasoning", "final reasoning", "result-web_fetch", "reasoning_content", e.LegacySources, "历史相关链接"} {
+	for _, forbidden := range []string{"prior-private-text", "retained reasoning", "final reasoning", "web_fetch", "web_search", "reasoning_content", e.LegacySources, "历史相关链接"} {
 		if bytes.Contains(raw, []byte(forbidden)) {
 			t.Fatalf("private or revoked record leaked: %s", forbidden)
 		}
@@ -273,13 +276,12 @@ func TestResponsesHistoryLimitsAndPrivateData(t *testing.T) {
 	if !bytes.Contains(raw, []byte("result-get_weather")) || !bytes.Contains(raw, []byte("function_call_output")) {
 		t.Error("authorized pair not replayed")
 	}
-	var pics []modelMessage
+	var pics responseInput
 	for range responsesImageCount + 1 {
-		pics = append(pics, modelMessage{Role: "user", Content: []responsePart{{Type: "input_image", ImageURL: "data:image/png;base64,abc"}}})
+		pics.items = append(pics.items, responseUserMessage{"user", []responsePart{{Type: "input_image", ImageURL: "data:image/png;base64,abc"}}})
 	}
-	boundResponsesHistory(pics, true)
-	_, n := inputSize(pics)
-	if n != responsesImageCount || pics[0].Content.([]responsePart)[0].Type != "input_text" || pics[responsesImageCount].Content.([]responsePart)[0].Type != "input_image" {
+	pics.boundMedia(true)
+	if pics.images != responsesImageCount || pics.items[0].(responseUserMessage).Content[0].Type != "input_text" || pics.items[responsesImageCount].(responseUserMessage).Content[0].Type != "input_image" {
 		t.Fatal("current image displaced by old history")
 	}
 }
@@ -328,7 +330,7 @@ func TestResponsesStopsAtCompletedEvent(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		reply, err := parseResponses(reader, responseOptions{}, &usage{})
-		if text, ok := finalText(reply, 64<<10); err == nil && (!ok || text != "done") {
+		if err == nil && reply.finalText(64<<10) != "done" {
 			err = fmt.Errorf("final answer missing")
 		}
 		done <- err
@@ -344,5 +346,138 @@ func TestResponsesStopsAtCompletedEvent(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("waited for EOF after completed event")
+	}
+}
+
+// Start with v1 memory from DeepSeek. Keep the visible conversation and
+// portable functions across a round trip without rewriting private records.
+func TestResponsesRoundTripGroupMemory(t *testing.T) {
+	h := &fakeHost{dir: t.TempDir()}
+	var requests atomic.Int32
+	p := pluginForTest(t, h, nil, func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		for _, want := range []string{"shared-summary", "earlier-notice", "visible-question", "visible-answer", "result-get_weather"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("missing %q in %s", want, body)
+			}
+		}
+		switch requests.Add(1) {
+		case 1:
+			if r.URL.Path != "/v1/responses" || !strings.Contains(body, `"type":"web_search"`) {
+				t.Error(body)
+			}
+			for _, bad := range []string{"secret-search", "secret-fetch", "result-web_search", "result-web_fetch", "retained reasoning", "final reasoning", "web_search-", "web_fetch-"} {
+				if strings.Contains(body, bad) {
+					t.Errorf("leaked %q in %s", bad, body)
+				}
+			}
+			type item struct {
+				Type                    string
+				CallID                  string `json:"call_id"`
+				Name, Arguments, Output string
+			}
+			var req struct{ Input []item }
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, err
+			}
+			var pairs []item
+			for _, v := range req.Input {
+				if v.Type != "" {
+					pairs = append(pairs, v)
+				}
+			}
+			if !slices.Equal(pairs, []item{
+				{Type: "function_call", CallID: "get_weather-1", Name: weatherToolName, Arguments: `{"query":"test"}`},
+				{Type: "function_call_output", CallID: "get_weather-1", Output: "result-get_weather"},
+			}) {
+				t.Errorf("wrong call pairs %v", pairs)
+			}
+			return responseText("visible-GPT-answer"), nil
+		case 2:
+			if r.URL.Path != "/chat/completions" {
+				t.Error(r.URL.Path)
+			}
+			for _, want := range []string{"secret-search", "secret-fetch", "result-web_search", "result-web_fetch", "visible-GPT-answer", "retained reasoning", "final reasoning"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing %q after switching back: %s", want, body)
+				}
+			}
+			return modelText("back"), nil
+		}
+		return nil, fmt.Errorf("unexpected request")
+	})
+	cfg := configureTest(t, p, func(f *configForm) {
+		f.Models[0].ModelKey = "memory-test"
+		f.Models = append(f.Models, relayProfile())
+		f.Groups = []groupSettings{{ID: "103", Tools: "web_search,web_fetch,get_weather"}}
+	})
+	step := historyStep(webSearchToolName, weatherToolName, webFetchToolName)
+	step.Calls[0].Function.Args = `{"query":"secret-search"}`
+	step.Calls[2].Function.Args = `{"url":"secret-fetch"}`
+	e := historyEntry(p.now(), step)
+	e.User[0].Text, e.Assistant = "visible-question", "visible-answer"
+	e.Reasoning.Provider = cfg.forGroup("103").historyProvider()
+	m := emptyMemory()
+	m.Revision, m.Summary = newID(), "shared-summary"
+	m.Entries = []memoryEntry{e, {ID: newID(), Kind: "notice", Confirmed: p.now(), Assistant: "earlier-notice"}}
+	target := groupMessage(1, "").Ref.Target
+	if err := p.writeMemory(target, m, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, profile := range []string{"relay", ""} {
+		configureTest(t, p, func(f *configForm) { f.Groups[0].Profile = profile })
+		if r := webTurn(t, p, int64(812+i)); r.Memory != "memory_committed" {
+			t.Fatal(r)
+		}
+	}
+	got, _, err := p.readMemory(target)
+	if err != nil || got.Version != 1 || got.Summary != m.Summary || len(got.Entries) != 4 || got.Entries[0].ID != e.ID || requests.Load() != 2 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestResponsesSummaryUsesVisibleHistory(t *testing.T) {
+	h := &fakeHost{dir: t.TempDir()}
+	var requests atomic.Int32
+	p := pluginForTest(t, h, nil, func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		if r.URL.Path != "/v1/responses" || !strings.Contains(body, `"input":[`) || strings.Contains(body, "retained reasoning") || strings.Contains(body, "result-") {
+			t.Error(body)
+		}
+		switch requests.Add(1) {
+		case 1:
+			if !strings.Contains(body, `"max_output_tokens":512`) || !strings.Contains(body, "old-answer") || strings.Contains(body, "recent-answer") || strings.Contains(body, `"tools"`) || strings.Contains(body, "function_call") {
+				t.Error(body)
+			}
+			return responseText("shared-compressed"), nil
+		case 2:
+			if strings.Contains(body, "old-answer") || !strings.Contains(body, "shared-compressed") || !strings.Contains(body, "recent-answer") || !strings.Contains(body, `"tools"`) {
+				t.Error(body)
+			}
+			return responseText("latest-answer"), nil
+		}
+		return nil, fmt.Errorf("unexpected request")
+	})
+	configureTest(t, p, func(f *configForm) {
+		f.Models = append(f.Models, relayProfile())
+		f.Groups = []groupSettings{{ID: "103", Profile: "relay", Tools: "get_weather"}}
+		f.MaxRounds, f.KeepRounds, f.SummaryTokens = 2, 1, 512
+	})
+	m := emptyMemory()
+	m.Revision = newID()
+	m.Entries = []memoryEntry{historyEntry(p.now(), historyStep(weatherToolName)), historyEntry(p.now())}
+	m.Entries[0].Assistant, m.Entries[1].Assistant = "old-answer", "recent-answer"
+	target := groupMessage(1, "").Ref.Target
+	if err := p.writeMemory(target, m, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := webTurn(t, p, 820); r.Memory != "memory_committed" || r.Usage.Model != 2 {
+		t.Fatal(r)
+	}
+	got, _, err := p.readMemory(target)
+	if err != nil || got.Summary != "shared-compressed" || len(got.Entries) != 2 || got.Entries[0].ID != m.Entries[1].ID || got.Entries[1].Assistant != "latest-answer" {
+		t.Fatal(got, err)
 	}
 }

@@ -23,7 +23,7 @@ func TestWebLinkOnRequest(t *testing.T) {
 			return jsonResponse(`{"results":[{"url":"https://example.org/info","title":"info"}]}`), nil
 		}
 		var req struct {
-			Messages []modelMessage `json:"messages"`
+			Messages []deepSeekMessage `json:"messages"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			return nil, err
@@ -56,7 +56,6 @@ func TestWebLinkOnRequest(t *testing.T) {
 }
 
 func TestToolPromptPermissions(t *testing.T) {
-	p := newAssistant()
 	c := defaultConfig()
 	names := []string{webSearchToolName, webFetchToolName, weatherToolName, scheduleToolName}
 	for mask := 0; mask < 1<<len(names); mask++ {
@@ -70,8 +69,7 @@ func TestToolPromptPermissions(t *testing.T) {
 		for _, thinking := range []bool{false, true} {
 			for _, vision := range []bool{false, true} {
 				c.Thinking, c.Vision = thinking, vision
-				messages := p.messagesFor(&task{config: &c}, g, emptyMemory(), nil)
-				system := messages[0].Content.(string)
+				system := chatConversation(&task{config: &c}, g, emptyMemory(), nil).system
 				search := slices.Contains(enabled, webSearchToolName)
 				fetch := slices.Contains(enabled, webFetchToolName)
 				for text, want := range map[string]bool{
@@ -101,7 +99,8 @@ func TestWebSearchPromptWithOldDenial(t *testing.T) {
 	g := groupSettings{Persona: "用短句", Tools: webSearchToolName}
 	m := memoryFile{Entries: []memoryEntry{{User: []memoryPart{{Type: "text", Text: "你能上网吗？"}}, Assistant: "我不能联网。"}}}
 	current := []memoryPart{{Type: "text", Text: "这个游戏最近更新了什么？"}}
-	messages := p.messagesFor(&task{config: &c}, g, m, current)
+	job := &task{config: &c}
+	messages := p.deepSeekMessages(job, chatConversation(job, g, m, current))
 	if len(messages) != 4 || messages[2].Content != m.Entries[0].Assistant || messages[3].Content != current[0].Text {
 		t.Fatalf("unexpected conversation: %+v", messages)
 	}
@@ -130,7 +129,7 @@ func TestGroupPromptAndQuotedInput(t *testing.T) {
 	for _, part := range parts {
 		current = append(current, memoryPart{Type: "text", Text: part.text})
 	}
-	messages := p.messagesFor(task, g, emptyMemory(), current)
+	messages := p.deepSeekMessages(task, chatConversation(task, g, emptyMemory(), current))
 	system := fmt.Sprint(messages[0].Content)
 	if !strings.Contains(system, "【群背景设定】\n高中同学\n\n【群人格】\n用短句") || strings.Contains(system, "【网页回复】") {
 		t.Fatalf("unexpected system prompt: %s", system)
@@ -140,7 +139,7 @@ func TestGroupPromptAndQuotedInput(t *testing.T) {
 		t.Fatalf("unexpected user content: %s", user)
 	}
 	m := memoryFile{Entries: []memoryEntry{{User: current, Assistant: "答复", LegacySources: "https://example.org"}}}
-	summary := p.summaryMessages(task, m, 1)
+	summary := p.deepSeekMessages(task, summaryConversation(m, 1))
 	instructions := fmt.Sprint(summary[0].Content)
 	if !strings.Contains(instructions, "按发言者") || !strings.Contains(instructions, "未经确认") || strings.Contains(fmt.Sprint(summary), "example.org") || strings.Contains(instructions, g.Persona) {
 		t.Fatalf("unexpected summary prompt: %+v", summary)
@@ -180,8 +179,8 @@ func TestWebSearchFetchAndVisibleAnswer(t *testing.T) {
 			return jsonResponse(fmt.Sprintf(`{"title":"Official release notes","content":%q}`, strings.Repeat("正文\n", 4000))), nil
 		case "/chat/completions":
 			var body struct {
-				Messages []modelMessage `json:"messages"`
-				Tools    []modelTool    `json:"tools"`
+				Messages []deepSeekMessage `json:"messages"`
+				Tools    []deepSeekTool    `json:"tools"`
 			}
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || len(body.Messages) == 0 {
 				return nil, fmt.Errorf("invalid model request: %v", err)

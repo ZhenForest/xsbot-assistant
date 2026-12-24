@@ -8,6 +8,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Limits apply to different things: original document bytes, encoded audio
@@ -210,20 +211,106 @@ func (p *assistant) responsesContent(t *task, parts []memoryPart, current bool) 
 	return out
 }
 
-// Reserve the current turn first. Only ordinary pictures may survive a turn.
-func boundResponsesHistory(messages []modelMessage, current bool) {
-	images, remaining := responsesImageCount, responsesRequestBytes
-	for i := len(messages) - 1; i >= 0; i-- {
-		parts, _ := messages[i].Content.([]responsePart)
-		for j := len(parts) - 1; j >= 0; j-- {
-			part := &parts[j]
-			if part.Type == "input_image" {
-				if (!current || i != len(messages)-1) && (images <= 0 || len(part.ImageURL) > remaining) {
-					*part = responsePart{Type: "input_text", Text: "[历史图片超出本轮预算]"}
-					continue
+// Items are built directly from group history. Only user messages can
+// carry media. Tool continuations append the original output items in order.
+type responseInput struct {
+	items         []any
+	units, images int
+	video         bool
+}
+
+type responseUserMessage struct {
+	Role    string         `json:"role"`
+	Content []responsePart `json:"content"`
+}
+
+func (in responseInput) fits(budget int) bool {
+	return in.units <= budget && in.images <= responsesImageCount
+}
+
+func (in *responseInput) text(role, text string) {
+	in.items = append(in.items, map[string]string{"role": role, "content": text})
+	in.units += 8 + utf8.RuneCountInString(text)
+}
+
+func (in *responseInput) result(id, result string) {
+	in.items = append(in.items, map[string]string{"type": "function_call_output", "call_id": id, "output": result})
+	in.units += 8 + len(id) + utf8.RuneCountInString(result)
+}
+
+func (in *responseInput) pastCall(f functionCall, result string) {
+	in.items = append(in.items, map[string]string{"type": "function_call", "call_id": f.CallID, "name": f.Name, "arguments": f.Arguments})
+	in.units += 8 + len(f.CallID) + len(f.Name) + utf8.RuneCountInString(f.Arguments)
+	in.result(f.CallID, result)
+}
+
+func (in *responseInput) continueWith(reply responseReply, results []string) {
+	// Each function_call is already in Items. Never charge its arguments twice.
+	for _, raw := range reply.Items {
+		in.items = append(in.items, raw)
+		in.units += utf8.RuneCount(raw)
+	}
+	in.units += 8 - reply.imageChars
+	for i, call := range reply.Calls {
+		in.result(call.CallID, results[i])
+	}
+}
+
+func (p *assistant) responsesInput(t *task, c conversation) responseInput {
+	var in responseInput
+	if c.system != "" {
+		in.text("system", c.system)
+	}
+	if c.history.Summary != "" {
+		in.text("assistant", c.history.summaryText())
+	}
+	for _, e := range c.history.Entries {
+		if e.Kind == "notice" {
+			in.text("assistant", e.noticeText())
+			continue
+		}
+		in.items = append(in.items, responseUserMessage{"user", p.responsesContent(t, e.User, false)})
+		if e.Reasoning != nil && len(c.tools) > 0 && len(c.current) > 0 {
+			for _, step := range e.Reasoning.Steps {
+				for i := range step.Calls {
+					f := step.function(i)
+					if p.replayable(t.config, c.tools, f.Name) {
+						in.pastCall(f, step.Results[i])
+					}
 				}
-				images--
 			}
+		}
+		in.text("assistant", e.Assistant)
+	}
+	if len(c.current) > 0 {
+		in.items = append(in.items, responseUserMessage{"user", p.responsesContent(t, c.current, true)})
+	}
+	in.boundMedia(len(c.current) > 0)
+	return in
+}
+
+// Reserve current media first, then keep the newest reusable pictures.
+func (in *responseInput) boundMedia(current bool) {
+	remaining := responsesRequestBytes
+	for i := len(in.items) - 1; i >= 0; i-- {
+		user, ok := in.items[i].(responseUserMessage)
+		if !ok {
+			continue
+		}
+		in.units += 8
+		for j := len(user.Content) - 1; j >= 0; j-- {
+			part := &user.Content[j]
+			switch part.Type {
+			case "input_video_reference":
+				in.video = true
+			case "input_image":
+				if (!current || i != len(in.items)-1) && (in.images >= responsesImageCount || len(part.ImageURL) > remaining) {
+					*part = responsePart{Type: "input_text", Text: "[历史图片超出本轮预算]"}
+				} else {
+					in.images++
+				}
+			}
+			in.units += 8 + utf8.RuneCountInString(part.Text) + len(part.Filename)
 			remaining -= len(part.ImageURL) + len(part.FileData) + len(part.AudioURL)
 		}
 	}

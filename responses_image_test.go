@@ -44,7 +44,8 @@ func TestResponsesImageGenerationChat(t *testing.T) {
 			Store      *bool           `json:"store"`
 			ToolChoice json.RawMessage `json:"tool_choice"`
 			Tools      []struct {
-				Type string `json:"type"`
+				Type     string          `json:"type"`
+				Function json.RawMessage `json:"function"`
 			} `json:"tools"`
 		}
 		if err := json.Unmarshal(raw, &request); err != nil {
@@ -53,7 +54,7 @@ func TestResponsesImageGenerationChat(t *testing.T) {
 			if r.URL.Path != "/v1/responses" || request.Store == nil || *request.Store {
 				t.Errorf("unexpected endpoint or store: %s %s", r.URL.Path, raw)
 			}
-			if len(request.Tools) != 1 || request.Tools[0].Type != "image_generation" {
+			if len(request.Tools) != 1 || request.Tools[0].Type != "image_generation" || len(request.Tools[0].Function) != 0 {
 				t.Errorf("hosted image_generation not declared alone: %s", raw)
 			}
 			if choice := bytes.TrimSpace(request.ToolChoice); len(choice) != 0 && string(choice) != `"auto"` {
@@ -205,15 +206,10 @@ func TestResponsesImageGenerationPermissionAndProtocol(t *testing.T) {
 	}
 
 	plain := newAssistant()
-	deepseek := defaultConfig()
-	if tools := plain.modelTools(&deepseek, "image_generation"); len(tools) != 0 {
+	if tools := plain.deepSeekTools([]string{imageGenerationToolName}); len(tools) != 0 {
 		t.Fatalf("DeepSeek declared hosted image_generation: %+v", tools)
 	}
-	responses := defaultConfig()
-	responses.modelProfile = relayProfile()
-	if tools := plain.modelTools(&responses, "image_generation"); len(tools) != 1 || tools[0].Type != "image_generation" || tools[0].Function != nil {
-		t.Fatalf("Responses did not expose hosted image_generation: %+v", tools)
-	}
+
 }
 
 func generatedFixture(t *testing.T) ([]byte, string) {
@@ -231,10 +227,11 @@ func TestImageOutputBudgetAndReplay(t *testing.T) {
 	if err != nil || u.imageBytes != generatedMediaBytes || u.Images != 1 {
 		t.Fatal(u, err)
 	}
-	messages := []modelMessage{{Role: "assistant", responseReplay: r.responseReplay}}
-	units, _ := inputSize(messages)
-	if units != 8+len(r.Items[0])+len(r.Items[1])-base64.StdEncoding.EncodedLen(len(pic)) {
-		t.Fatal("image counted as text", units)
+	var input responseInput
+	input.continueWith(r, []string{"done"})
+	want := 8 + len(r.Items[0]) + len(r.Items[1]) - base64.StdEncoding.EncodedLen(len(pic)) + 8 + len("one") + len("done")
+	if input.units != want || !input.fits(want) || input.fits(want-1) {
+		t.Fatalf("continuation budget = %d, want %d", input.units, want)
 	}
 	if _, err := parseResponses(strings.NewReader(raw), opts, &u); err == nil || err.Error() != "image_output_too_large" {
 		t.Fatal("cumulative budget", err)

@@ -38,7 +38,7 @@ func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 				t.Errorf("wrong tool declarations or leaked credentials: %s", body)
 			}
 			var payload struct {
-				Messages []modelMessage `json:"messages"`
+				Messages []deepSeekMessage `json:"messages"`
 			}
 			if err := json.Unmarshal(body, &payload); err != nil || len(payload.Messages) == 0 {
 				return nil, fmt.Errorf("invalid model request: %s", body)
@@ -222,7 +222,7 @@ func TestDailyWeatherUsesEachDateAndOriginalMessageTime(t *testing.T) {
 		switch req.URL.Host {
 		case "api.deepseek.com":
 			var payload struct {
-				Messages []modelMessage `json:"messages"`
+				Messages []deepSeekMessage `json:"messages"`
 			}
 			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || len(payload.Messages) < 2 {
 				return nil, fmt.Errorf("invalid model request: %v", err)

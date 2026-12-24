@@ -14,7 +14,7 @@ import (
 
 // Replay only this serialized request. Uploads, local tools, artifact downloads
 // and QQ delivery all live outside the loop. Scheduled runs retry separately.
-func (p *assistant) requestResponses(ctx context.Context, t *task, data []byte, opts responseOptions, callLimit int) (modelReply, error) {
+func (p *assistant) requestResponses(ctx context.Context, t *task, data []byte, opts responseOptions, callLimit int) (responseReply, error) {
 	progressSent := false
 	if send := opts.progress; send != nil {
 		opts.progress = func(text string) {
@@ -24,10 +24,10 @@ func (p *assistant) requestResponses(ctx context.Context, t *task, data []byte, 
 	}
 	for attempt := 0; ; attempt++ {
 		if err := p.checkTask(ctx, t); err != nil {
-			return modelReply{}, err
+			return responseReply{}, err
 		}
 		t.run.Usage.Model++
-		var reply modelReply
+		var reply responseReply
 		res, err := postRequest(ctx, p.client, t.config.ModelURL+"/responses", t.config.ModelKey, "application/json", bytes.NewReader(data))
 		if err == nil {
 			if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusCreated {
@@ -44,14 +44,14 @@ func (p *assistant) requestResponses(ctx context.Context, t *task, data []byte, 
 			res.Body.Close()
 		}
 		if ctx.Err() != nil {
-			return modelReply{}, ctx.Err()
+			return responseReply{}, ctx.Err()
 		}
 		deadline, limited := ctx.Deadline()
 		if delay == 0 || limited && time.Until(deadline) <= delay {
 			return reply, err
 		}
 		if err := waitContext(ctx, delay); err != nil {
-			return modelReply{}, err
+			return responseReply{}, err
 		}
 		if progressSent { // Never repeat progress, even if QQ did not confirm it.
 			opts.progress = nil

@@ -4,77 +4,79 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
+	"time"
 )
 
-// Only the current tool turn replays opaque output items. Later turns rebuild
-// authorized function pairs from ordinary memory, without provider item IDs.
-func responsesInput(msgs []modelMessage) ([]any, bool, error) {
-	var input []any
-	video := false
-	for _, m := range msgs {
-		if len(m.Items) > 0 {
-			for _, raw := range m.Items {
-				input = append(input, raw)
-			}
-			continue
+func (p *assistant) responsesChat(ctx context.Context, t *task, c conversation) (chatAnswer, string, error) {
+	input := p.responsesInput(t, c)
+	progress := func(text string) { p.sendProgress(ctx, t, text) }
+	var answer chatAnswer
+	for {
+		if !input.fits(t.config.InputBudget) {
+			return chatAnswer{}, "model", errors.New("input_budget_exhausted")
 		}
-		if m.Role == "tool" {
-			input = append(input, map[string]any{"type": "function_call_output", "call_id": m.CallID, "output": m.Content})
-			continue
+		reply, err := p.completeResponses(ctx, t, input, c.tools, t.config.MaxTokens, modelCallLimit, progress)
+		if err != nil {
+			return chatAnswer{}, "model", err
 		}
-		if len(m.Calls) > 0 {
-			for _, call := range m.Calls {
-				input = append(input, map[string]any{"type": "function_call", "call_id": call.ID, "name": call.Function.Name, "arguments": call.Function.Args})
-			}
-			continue
+		answer.content = append(answer.content, reply.Content...)
+		if len(reply.Calls) == 0 {
+			return answer, "", nil
 		}
-		switch parts := m.Content.(type) {
-		case []responsePart:
-			video = video || slices.ContainsFunc(parts, func(part responsePart) bool { return part.Type == "input_video_reference" })
-		case string, *string:
-		default:
-			return nil, false, errors.New("invalid_input_part")
+		results, err := p.runFunctions(ctx, t, c.tools, reply.Calls)
+		if err != nil {
+			return chatAnswer{}, "tool", err
 		}
-		input = append(input, map[string]any{"role": m.Role, "content": m.Content})
+		input.continueWith(reply, results)
+
+		// Persist only the portable call/result pairs. The opaque output
+		// stays in this request chain and never becomes group history.
+		if answer.reasoning == nil {
+			answer.reasoning = &rememberedReasoning{Provider: t.config.historyProvider()}
+		}
+		answer.reasoning.Steps = append(answer.reasoning.Steps, rememberFunctions(reply.Calls, results))
 	}
-	return input, video, nil
 }
 
-func (p *assistant) completeResponses(ctx context.Context, t *task, msgs []modelMessage, tools []modelTool, maxTokens, callLimit int, progress func(string)) (modelReply, error) {
+func (p *assistant) completeResponses(ctx context.Context, t *task, input responseInput, names []string, maxTokens, callLimit int, progress func(string)) (responseReply, error) {
 	c := t.config
-	input, video, err := responsesInput(msgs)
+	ctx, release, err := p.modelContext(ctx, t, callLimit, time.Duration(c.ChatSeconds)*time.Second)
 	if err != nil {
-		return modelReply{}, err
+		return responseReply{}, err
 	}
-	req := map[string]any{"model": c.Model, "input": input, "store": false, "stream": true, "max_output_tokens": maxTokens}
+	defer release()
+	req := map[string]any{"model": c.Model, "input": input.items, "store": false, "stream": true, "max_output_tokens": maxTokens}
 	if c.Thinking {
 		req["reasoning"] = map[string]string{"effort": c.Effort}
 	}
 	var declarations []any
-	opts := responseOptions{video: video, progress: progress}
-	if video {
+	opts := responseOptions{video: input.video, progress: progress}
+	if input.video {
 		declarations = append(declarations, map[string]string{"type": "video_read", "execution": "server"})
 	}
-	for _, tool := range tools {
-		switch tool.Type {
+	for _, name := range names {
+		switch name {
 		case codeInterpreterToolName:
 			if !p.toolGranted(t, codeInterpreterToolName) {
-				return modelReply{}, context.Canceled
+				return responseReply{}, context.Canceled
 			}
 			opts.code = &t.code
-			declarations = append(declarations, map[string]any{"type": tool.Type, "container": map[string]string{"type": "auto"}})
+			declarations = append(declarations, map[string]any{"type": name, "container": map[string]string{"type": "auto"}})
 			continue
 		case imageGenerationToolName:
 			opts.images = true
-			declarations = append(declarations, map[string]string{"type": tool.Type})
+			declarations = append(declarations, map[string]string{"type": name})
 			continue
 		case webSearchToolName:
 			opts.web = true
-			declarations = append(declarations, map[string]any{"type": tool.Type, "external_web_access": true})
+			declarations = append(declarations, map[string]any{"type": name, "external_web_access": true})
 			continue
 		}
-		f := tool.Function
+		tool, ok := p.localTool(c, name)
+		if !ok {
+			continue
+		}
+		f := tool.spec
 		declarations = append(declarations, map[string]any{"type": "function", "name": f.Name, "description": f.Description, "parameters": f.Schema, "strict": false})
 	}
 	if len(declarations) > 0 {
@@ -83,16 +85,16 @@ func (p *assistant) completeResponses(ctx context.Context, t *task, msgs []model
 	}
 	data, err := json.Marshal(req)
 	if err != nil {
-		return modelReply{}, errors.New("request_invalid")
+		return responseReply{}, errors.New("request_invalid")
 	}
 	if len(data) > responsesRequestBytes {
-		return modelReply{}, errors.New("media_too_large")
+		return responseReply{}, errors.New("media_too_large")
 	}
 	reply, err := p.requestResponses(ctx, t, data, opts, callLimit)
-	if err == nil && opts.code != nil && reply.Finish == "stop" && len(opts.code.files) > 0 {
+	if err == nil && opts.code != nil && len(reply.Calls) == 0 && !reply.Refused && len(opts.code.files) > 0 {
 		files, err := p.downloadResponseFiles(ctx, t)
 		if err != nil {
-			return modelReply{}, err
+			return responseReply{}, err
 		}
 		reply.Content = append(reply.Content, files...)
 	}

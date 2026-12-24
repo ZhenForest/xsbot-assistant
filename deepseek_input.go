@@ -66,14 +66,14 @@ func (p *assistant) prepareDeepSeekParts(ctx context.Context, t *task) ([]memory
 }
 
 func (p *assistant) deepSeekContent(t *task, parts []memoryPart, current bool) any {
-	var blocks []modelPart
+	var blocks []deepSeekPart
 	var plain strings.Builder
 	hasFiles := false
 	for _, part := range parts {
 		text := part.Text
 		if part.Type == "image" {
 			if value := p.imageValue(t, part, current); value != "" && t.config.Model == "deepseek-flash" {
-				blocks = append(blocks, modelPart{Type: "file", File: value})
+				blocks = append(blocks, deepSeekPart{Type: "file", File: value})
 				hasFiles = true
 				continue
 			}
@@ -83,9 +83,9 @@ func (p *assistant) deepSeekContent(t *task, parts []memoryPart, current bool) a
 			}
 		}
 		plain.WriteString(text)
-		blocks = append(blocks, modelPart{Type: "text", Text: text})
+		blocks = append(blocks, deepSeekPart{Type: "text", Text: text})
 		if current && (part.Type == "attachment" || part.Type == "attachment_image") {
-			blocks = append(blocks, modelPart{Type: "file", File: part.Payload, Document: part.Type == "attachment"})
+			blocks = append(blocks, deepSeekPart{Type: "file", File: part.Payload, Document: part.Type == "attachment"})
 			hasFiles = true
 		}
 	}
