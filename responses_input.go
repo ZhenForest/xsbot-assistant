@@ -264,10 +264,7 @@ func (p *assistant) responsesInput(t *task, c conversation) responseInput {
 	if c.history.Summary != "" {
 		in.text("assistant", c.history.summaryText())
 	}
-	for i, e := range c.history.Entries {
-		if c.outline != "" && c.outlineAt == i {
-			in.text("user", c.outline)
-		}
+	for _, e := range c.history.Entries {
 		if e.Kind == "notice" {
 			in.text("assistant", e.noticeText())
 			continue
@@ -286,12 +283,13 @@ func (p *assistant) responsesInput(t *task, c conversation) responseInput {
 		in.text("assistant", e.Assistant)
 	}
 	if len(c.current) > 0 {
-		if c.outline != "" && c.outlineAt == len(c.history.Entries) {
-			in.text("user", c.outline)
-		}
 		in.items = append(in.items, responseUserMessage{"user", p.responsesContent(t, c.current, true)})
 	}
+	// boundMedia expects the current message last, before any reference text.
 	in.boundMedia(len(c.current) > 0)
+	if len(c.current) > 0 && c.outline != "" {
+		in.text("user", c.outline)
+	}
 	return in
 }
 

@@ -40,7 +40,7 @@ func configureMemoryChat(t *testing.T, p *assistant, gpt bool) {
 	})
 }
 
-func TestLongTermMemoryRequestPrefix(t *testing.T) {
+func TestLongTermMemoryOutlineAfterCurrentMessage(t *testing.T) {
 	for _, gpt := range []bool{true, false} {
 		t.Run(fmt.Sprint("responses=", gpt), func(t *testing.T) {
 			packet := func(items []json.RawMessage) []byte { data, _ := json.Marshal(items); return data }
@@ -79,52 +79,52 @@ func TestLongTermMemoryRequestPrefix(t *testing.T) {
 			configureMemoryChat(t, p, gpt)
 			const original = "# 活动\n## 周末\n隐含正文"
 			saveLongTermTest(t, p, original)
-			turn := func(id int64) []json.RawMessage {
+			turn := func(id int64, title string) []json.RawMessage {
 				t.Helper()
+				start := len(requests)
 				r := webTurn(t, p, id)
-				if r.Memory != "memory_committed" {
+				if r.Memory != "memory_committed" || len(requests) == start {
 					t.Fatal(r)
 				}
-				req := requests[len(requests)-1]
-				if bytes.Count(packet(req), []byte("【本群长期记忆目录")) != 1 {
-					t.Fatal("outline count")
+				req := requests[start]
+				if len(req) < 2 || !bytes.Contains(req[len(req)-2], []byte("发言者")) ||
+					!bytes.Contains(req[len(req)-1], []byte(`"role":"user"`)) || !bytes.Contains(req[len(req)-1], []byte(title)) ||
+					bytes.Count(packet(req), []byte("【本群长期记忆目录")) != 1 {
+					t.Fatalf("turn %d: expected one outline after the current message: %s", id, req)
 				}
 				return req
 			}
-			first := turn(1)
-			initial := requests[0]
-			if len(initial) != 3 || !bytes.Contains(initial[1], []byte("2 周末")) || bytes.Contains(packet(initial), []byte("隐含正文")) || !bytes.Contains(initial[2], []byte("发言者")) || !bytes.Contains(packet(first), []byte("隐含正文")) {
+			initial := turn(1, "2 周末")
+			if len(initial) != 3 || bytes.Contains(packet(initial), []byte("隐含正文")) || len(requests) != 2 {
 				t.Fatal("unexpected first request")
 			}
-			second := turn(2)
-			third := turn(3)
-			prefix := func(a, b []json.RawMessage) {
-				t.Helper()
-				if len(a) > len(b) || !reflect.DeepEqual(a, b[:len(a)]) {
-					t.Fatalf("prefix mismatch\n%s\n%s", a, b)
-				}
+			if !bytes.Contains(initial[0], []byte("默认不查阅")) || !bytes.Contains(tools, []byte("已有信息足够时不要调用 read")) {
+				t.Fatal("missing read guidance in system prompt or tool declaration")
 			}
-			prefix(initial, first)
-			prefix(first, second)
-			prefix(second, third)
+			continued := requests[1]
+			if len(continued) != len(initial)+2 || !reflect.DeepEqual(initial, continued[:len(initial)]) ||
+				!bytes.Contains(continued[len(continued)-1], []byte("隐含正文")) {
+				t.Fatalf("expected call and result appended after the outline: %s", continued)
+			}
+			second := turn(2, "2 周末")
+			third := turn(3, "2 周末")
+			if !bytes.Contains(packet(second), []byte("隐含正文")) || len(third) != len(second)+2 ||
+				!reflect.DeepEqual(second[:len(second)-1], third[:len(second)-1]) {
+				t.Fatal("history changed before the previous outline")
+			}
 			saveLongTermTest(t, p, original+"已改")
-			body := turn(4)
-			prefix(first[:len(first)-1], body)
-			if !bytes.Contains(body[len(first)-1], []byte("expired")) || bytes.Contains(packet(body), []byte("隐含正文")) {
+			body := turn(4, "2 周末")
+			if !bytes.Contains(packet(body), []byte("expired")) || bytes.Contains(packet(body), []byte("隐含正文")) {
 				t.Fatal("old page survived")
 			}
 			saveLongTermTest(t, p, "# 新目录\n新正文")
-			changed := turn(5)
-			if !bytes.Contains(changed[len(changed)-2], []byte("1 新目录")) || bytes.Contains(packet(changed), []byte("2 周末")) {
-				t.Fatal("outline not repositioned")
+			if bytes.Contains(packet(turn(5, "1 新目录")), []byte("2 周末")) {
+				t.Fatal("old outline survived")
 			}
-			prefix(changed, turn(6))
+			turn(6, "1 新目录")
 			closeTestPlugin(t, p)
 			p = pluginForTest(t, h, nil, tr)
-			restarted := turn(7)
-			if !bytes.Contains(restarted[len(restarted)-2], []byte("1 新目录")) {
-				t.Fatal("anchor persisted")
-			}
+			turn(7, "1 新目录")
 			m := readChatMemoryTest(t, p, "103")
 			b, _ := json.Marshal(m)
 			if len(m.Entries) != 7 || bytes.Contains(b, []byte("本群长期记忆目录")) || bytes.Contains(b, []byte("隐含正文")) {
@@ -242,10 +242,16 @@ func TestLongTermMemoryCompressionAndBudget(t *testing.T) {
 			t.Fatal(run)
 		}
 	}
-	if len(requests) != 6 || strings.Contains(requests[2], "标题") || strings.Contains(requests[2], longTermMemoryToolName) ||
-		strings.Index(requests[3], "1 标题") < strings.Index(requests[3], "[发言者：") ||
-		!strings.Contains(requests[5], "1 标题") || strings.Index(requests[5], "1 标题") > strings.Index(requests[5], "[发言者：") {
+	if len(requests) != 6 {
 		t.Fatal(requests)
+	}
+	for _, i := range []int{2, 4} {
+		if strings.Contains(requests[i], "标题") || strings.Contains(requests[i], longTermMemoryToolName) {
+			t.Fatal("summary included long-term memory", requests[i])
+		}
+		if req := requests[i+1]; strings.Count(req, "1 标题") != 1 || strings.Index(req, "1 标题") < strings.LastIndex(req, "[发言者：") {
+			t.Fatal("outline misplaced after compression", req)
+		}
 	}
 	job := &task{target: groupMessage(1, "").Ref.Target, run: runRecord{Group: "103"}, config: cfg.forGroup("103")}
 	p.prepareLongTerm(job)

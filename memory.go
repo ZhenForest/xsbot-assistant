@@ -370,12 +370,11 @@ func (p *assistant) invalidateGroup(id string) {
 
 // A conversation contains group data, before either protocol encodes it.
 type conversation struct {
-	system    string
-	outline   string
-	outlineAt int
-	history   memoryFile
-	current   []memoryPart
-	tools     []string
+	system  string
+	outline string
+	history memoryFile
+	current []memoryPart
+	tools   []string
 }
 
 func chatConversation(t *task, g groupSettings, m memoryFile, current []memoryPart) conversation {
@@ -395,14 +394,8 @@ func chatConversation(t *task, g groupSettings, m memoryFile, current []memoryPa
 		system += "\n\n【图片渲染】\n你可以自主决定是否把整篇最终回答渲染为一张图片。需要图片时在首行单独写 " + renderMarker + "，从第二行开始写完整的 Markdown 正文。行内公式用 $...$，独立公式用 $$...$$。普通文字回复不要加标记。"
 	}
 	c := conversation{system: system, history: m, current: current, tools: allowed}
-	if t.longTerm.outline != "" && slices.Contains(allowed, longTermMemoryToolName) {
-		c.outline, c.outlineAt = t.longTerm.outline, len(m.Entries)
-		for i, e := range m.Entries {
-			if e.ID == t.longTerm.before && e.Kind == "chat" {
-				c.outlineAt = i
-				break
-			}
-		}
+	if slices.Contains(allowed, longTermMemoryToolName) {
+		c.outline = t.longTerm.outline
 	}
 	return c
 }

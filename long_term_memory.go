@@ -15,12 +15,8 @@ const (
 	longTermOutlineLimit = 1024
 )
 
-type outlinePosition struct {
-	digest, before string
-}
-
 type longTermContext struct {
-	revision, outline, before string
+	revision, outline string
 	// A model must see a refreshed snapshot before acting on it. Calls in
 	// the same response were all generated against the previous revision.
 	usableFrom int
@@ -49,23 +45,7 @@ func (p *assistant) prepareLongTerm(t *task) *sdk.Document {
 	} else {
 		t.longTerm.outline = memoryReference(doc.Content)
 	}
-	pos := p.outlines[t.run.Group]
-	if pos.digest == stableID(t.longTerm.outline) {
-		t.longTerm.before = pos.before
-	}
 	return doc
-}
-
-// Only the final history after compression determines the actual position.
-func (p *assistant) pinOutline(t *task, c conversation) {
-	if c.outline == "" || c.outlineAt != len(c.history.Entries) {
-		return
-	}
-	p.stateMu.Lock()
-	defer p.stateMu.Unlock()
-	if p.toolGranted(t, longTermMemoryToolName) {
-		p.outlines[t.run.Group] = outlinePosition{stableID(c.outline), t.run.ID}
-	}
 }
 
 func (p *assistant) longTermPath(target sdk.Target) string {
@@ -183,19 +163,19 @@ func memoryOutline(markdown string) string {
 }
 
 func memoryReference(markdown string) string {
-	const header = "【本群长期记忆目录，仅供查阅】\n"
+	const header = "【本群长期记忆目录，仅供参考】\n"
 	outline := memoryOutline(markdown)
 	if outline == "" {
 		if markdown == "" {
 			return header + "（空文档）"
 		}
-		return header + "（无标题，可读取全文）"
+		return header + "（文档有内容，无标题）"
 	}
 	text := []rune(header + outline)
 	if len(text) <= longTermOutlineLimit {
 		return string(text)
 	}
-	const suffix = "\n（目录已截短，可用 section=\"outline\" 读取完整目录）"
+	const suffix = "\n（目录已截短，需定位其余章节时再用 section=\"outline\" 查阅）"
 	return string(text[:longTermOutlineLimit-utf8.RuneCountInString(suffix)]) + suffix
 }
 

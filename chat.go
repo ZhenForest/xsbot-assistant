@@ -277,7 +277,6 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 		return nil, "summary", err
 	}
 	c := chatConversation(t, g, history, current)
-	p.pinOutline(t, c)
 	var reply chatAnswer
 	switch t.config.Protocol {
 	case "responses":
