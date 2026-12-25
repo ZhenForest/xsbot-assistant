@@ -264,7 +264,10 @@ func (p *assistant) responsesInput(t *task, c conversation) responseInput {
 	if c.history.Summary != "" {
 		in.text("assistant", c.history.summaryText())
 	}
-	for _, e := range c.history.Entries {
+	for i, e := range c.history.Entries {
+		if c.outline != "" && c.outlineAt == i {
+			in.text("user", c.outline)
+		}
 		if e.Kind == "notice" {
 			in.text("assistant", e.noticeText())
 			continue
@@ -283,6 +286,9 @@ func (p *assistant) responsesInput(t *task, c conversation) responseInput {
 		in.text("assistant", e.Assistant)
 	}
 	if len(c.current) > 0 {
+		if c.outline != "" && c.outlineAt == len(c.history.Entries) {
+			in.text("user", c.outline)
+		}
 		in.items = append(in.items, responseUserMessage{"user", p.responsesContent(t, c.current, true)})
 	}
 	in.boundMedia(len(c.current) > 0)

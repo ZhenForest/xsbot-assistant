@@ -79,7 +79,10 @@ func (p *assistant) deepSeekMessages(t *task, c conversation) []deepSeekMessage 
 	if slices.ContainsFunc(allowed, func(name string) bool { _, ok := p.tools[name]; return ok }) {
 		provider = t.config.reasoningProvider()
 	}
-	for _, e := range c.history.Entries {
+	for i, e := range c.history.Entries {
+		if c.outline != "" && c.outlineAt == i {
+			messages = append(messages, deepSeekMessage{Role: "user", Content: c.outline})
+		}
 		if e.Kind == "notice" {
 			messages = append(messages, deepSeekMessage{Role: "assistant", Content: e.noticeText()})
 			continue
@@ -97,7 +100,7 @@ func (p *assistant) deepSeekMessages(t *task, c conversation) []deepSeekMessage 
 				}
 			}
 			for _, step := range trace.Steps {
-				// Only replay complete, still-authorized read-only calls. Never move private model state between profiles.
+				// Replay authorized pairs without moving private model state between profiles.
 				var calls []toolCall
 				var results []deepSeekMessage
 				for i, call := range step.Calls {
@@ -125,6 +128,9 @@ func (p *assistant) deepSeekMessages(t *task, c conversation) []deepSeekMessage 
 		messages = append(messages, answer)
 	}
 	if len(c.current) > 0 {
+		if c.outline != "" && c.outlineAt == len(c.history.Entries) {
+			messages = append(messages, deepSeekMessage{Role: "user", Content: c.outline})
+		}
 		messages = append(messages, deepSeekMessage{Role: "user", Content: p.deepSeekContent(t, c.current, true)})
 	}
 	return messages

@@ -245,7 +245,7 @@ func (p *assistant) deliverAnswer(ctx context.Context, t *task, g groupSettings,
 	p.publish(ctx, t, plan, func(confirmed time.Time) error {
 		entry := reply.Entry
 		entry.Confirmed = confirmed
-		return p.appendMemory(t.target, reply.history(m), entry, t.config.ToolMemory)
+		return p.appendMemory(t, reply.history(m), entry)
 	})
 }
 
@@ -267,12 +267,17 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 		entry.Assistant = t.run.LegacyAnswer
 		return &pendingReply{Entry: entry}, "", nil
 	}
-	t.config.ToolMemory.expire(m.Entries, p.now())
+	doc := p.prepareLongTerm(t)
+	if doc == nil && slices.Contains(tokens(g.Tools), longTermMemoryToolName) {
+		return nil, "memory", context.Canceled
+	}
+	t.config.ToolMemory.expire(m.Entries, p.now(), doc)
 	history, err := p.compress(ctx, t, g, m, current)
 	if err != nil {
 		return nil, "summary", err
 	}
 	c := chatConversation(t, g, history, current)
+	p.pinOutline(t, c)
 	var reply chatAnswer
 	switch t.config.Protocol {
 	case "responses":
@@ -298,7 +303,7 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 		}
 	}
 	for _, v := range t.toolResults {
-		if v.name == scheduleToolName {
+		if !p.replayable(t.config, c.tools, v.name) {
 			reply.reasoning = nil
 			break
 		}

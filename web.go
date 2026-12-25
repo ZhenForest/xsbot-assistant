@@ -26,7 +26,7 @@ const (
 
 func (p *assistant) registerWebTools() {
 	p.registerTool(registeredTool{
-		readOnly: true, timeout: 15 * time.Second, resultLimit: webResultLimit,
+		readOnly: true, keepHistory: true, timeout: 15 * time.Second, resultLimit: webResultLimit,
 		spec: toolFunction{
 			Name: webSearchToolName,
 			Description: "Find public web sources for current or verifiable facts. Returns candidate excerpts and source IDs. " +
@@ -73,7 +73,7 @@ func (p *assistant) registerWebTools() {
 	})
 
 	p.registerTool(registeredTool{
-		readOnly: true, timeout: 15 * time.Second, resultLimit: webResultLimit,
+		readOnly: true, keepHistory: true, timeout: 15 * time.Second, resultLimit: webResultLimit,
 		spec: toolFunction{
 			Name: webFetchToolName,
 			Description: "Read one public web page. Use a search result's source_id or an explicit URL from the conversation to verify a claim or summarize a page. " +

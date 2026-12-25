@@ -20,7 +20,7 @@ func TestToolMemoryConfiguration(t *testing.T) {
 	p := pluginForTest(t, h, nil, nil)
 	ctx := context.Background()
 	c, err := p.managementConfig(ctx, "")
-	want := toolMemorySettings{Search: true, Fetch: true, Minutes: 60, Rounds: 10}
+	want := toolMemorySettings{Search: true, Fetch: true, LongTermMemory: true, Minutes: 60, Rounds: 10}
 	if err != nil || c.ToolMemory != want || c.InputBudget != 393216 || c.MaxRounds != 1000 ||
 		c.KeepRounds != 100 || c.SummaryTokens != 32768 || c.MaxTokens != 8192 || c.ChatSeconds != 180 {
 		t.Fatalf("new config: %+v, %v", c, err)
@@ -37,7 +37,7 @@ func TestToolMemoryConfiguration(t *testing.T) {
 			}
 		}
 	}
-	if strings.Join(keys, ",") != "web_search:checkbox,web_fetch:checkbox,get_weather:checkbox,minutes:number,rounds:number" {
+	if strings.Join(keys, ",") != "web_search:checkbox,web_fetch:checkbox,get_weather:checkbox,long_term_memory:checkbox,minutes:number,rounds:number" {
 		t.Fatalf("panel fields: %v", keys)
 	}
 	for _, limits := range [][2]int{{-1, 10}, {1441, 10}, {60, -1}, {60, 101}, {1440, 100}} {
@@ -52,6 +52,12 @@ func TestToolMemoryConfiguration(t *testing.T) {
 		f.Groups = []groupSettings{{ID: "103", Tools: "web_search"}}
 		f.MaxRounds, f.KeepRounds, f.SummaryTokens = 52, 7, 1536
 	})
+	b, _ := json.Marshal(saved)
+	older := bytes.Replace(b, []byte(`"long_term_memory":false,`), nil, 1)
+	upgraded, err := decodeStoredConfig(older)
+	if err != nil || upgraded.ToolMemory != (toolMemorySettings{LongTermMemory: true}) || upgraded.Groups[0].Tools != "web_search" {
+		t.Fatal("old disk settings", upgraded.ToolMemory, err)
+	}
 	closeTestPlugin(t, p)
 	p = pluginForTest(t, h, nil, nil)
 	view, err = p.Configuration(ctx)
@@ -148,8 +154,8 @@ func TestToolMemoryTimeAndScope(t *testing.T) {
 		e.Web = &webHistory{rememberedReasoning: *e.Reasoning, Content: "original", ServerCalls: readSteps}
 		e.Reasoning = nil
 		before, _ := json.Marshal(e)
-		policy.expire([]memoryEntry{e}, now)
-		policy.expire([]memoryEntry{e}, now)
+		policy.expire([]memoryEntry{e}, now, nil)
+		policy.expire([]memoryEntry{e}, now, nil)
 		got, _ := json.Marshal(e)
 		if tc.expire {
 			marker, _ := json.Marshal(expiredToolResult)
@@ -163,7 +169,7 @@ func TestToolMemoryTimeAndScope(t *testing.T) {
 	}
 	for _, s := range []toolMemorySettings{{Search: true, Minutes: 60}, {Search: true, Rounds: 10}, {Weather: true}, {}} {
 		e := historyEntry(now, historyStep(webSearchToolName, weatherToolName))
-		s.expire([]memoryEntry{e}, now)
+		s.expire([]memoryEntry{e}, now, nil)
 		got := e.Reasoning.Steps[0].Results
 		if (got[0] == expiredToolResult) != s.Search || (got[1] == expiredToolResult) != s.Weather {
 			t.Fatalf("zero limits %+v: %v", s, got)
@@ -182,26 +188,26 @@ func TestToolMemorySharedRounds(t *testing.T) {
 		historyEntry(now, historyStep(webFetchToolName)),
 	}
 	entries[4].Reasoning.Steps[0].Results[0] = `{"status":"no_results"}`
-	policy.expire(entries, now)
+	policy.expire(entries, now, nil)
 	if entries[0].Reasoning.Steps[0].Results[0] != expiredToolResult || entries[0].Reasoning.Steps[0].Results[1] == expiredToolResult ||
 		entries[1].Reasoning.Steps[1].Results[1] == expiredToolResult {
 		t.Fatal("wrong shared ranking")
 	}
 	entries[4].Reasoning.Steps[0].Results[0] = `{"error":"tool_failed"}`
 	policy.Rounds = 1
-	policy.expire(entries, now)
+	policy.expire(entries, now, nil)
 	if entries[1].Reasoning.Steps[0].Results[0] != expiredToolResult {
 		t.Fatal("error did not count")
 	}
 	// Changing selection must count even a prior marker, without restoring its content.
 	policy = toolMemorySettings{Search: true, Weather: true, Minutes: 60, Rounds: 2}
-	policy.expire(entries, now)
+	policy.expire(entries, now, nil)
 	if entries[0].Reasoning.Steps[0].Results[1] != expiredToolResult || entries[1].Reasoning.Steps[0].Results[0] != expiredToolResult ||
 		entries[3].Reasoning.Steps[0].Results[0] == expiredToolResult {
 		t.Fatal("selection change or prior marker ignored")
 	}
 	older := historyEntry(now.Add(-2*time.Hour), historyStep(weatherToolName))
-	policy.expire(append([]memoryEntry{older}, entries...), now)
+	policy.expire(append([]memoryEntry{older}, entries...), now, nil)
 	if older.Reasoning.Steps[0].Results[0] != expiredToolResult {
 		t.Fatal("both limits exceeded")
 	}
@@ -225,13 +231,14 @@ func TestToolMemoryConfirmedAppend(t *testing.T) {
 		}
 	}
 	last := historyEntry(now, historyStep(webFetchToolName))
-	if err := p.appendMemory(target, m, last, policy); err != nil {
+	job := &task{target: target, config: &config{serviceSettings: serviceSettings{ToolMemory: policy}}}
+	if err := p.appendMemory(job, m, last); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.appendMemory(target, m, last, policy); err != nil {
+	if err := p.appendMemory(job, m, last); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.appendMemory(target, m, historyEntry(now), policy); !errors.Is(err, sdk.ErrDocumentConflict) {
+	if err := p.appendMemory(job, m, historyEntry(now)); !errors.Is(err, sdk.ErrDocumentConflict) {
 		t.Fatalf("stale write: %v", err)
 	}
 	saved, _, err := p.readMemory(target)

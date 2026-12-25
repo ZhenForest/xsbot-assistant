@@ -69,7 +69,7 @@ type forecastCacheKey struct {
 
 func (p *assistant) registerWeatherTool() {
 	p.registerTool(registeredTool{
-		readOnly: true, timeout: 15 * time.Second, resultLimit: 8 << 10,
+		readOnly: true, keepHistory: true, timeout: 15 * time.Second, resultLimit: 8 << 10,
 		spec: toolFunction{
 			Name: weatherToolName,
 			Description: "Fetch a daily forecast for one city or district in Mainland China, within the next seven days including today. " +

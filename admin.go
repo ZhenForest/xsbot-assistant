@@ -55,6 +55,7 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 		field(webSearchToolName, "网页搜索", "checkbox", "DeepSeek 使用独立 Search。GPT 此项同时授权搜索、打开页面和页内查找。"),
 		field(webFetchToolName, "独立网页读取", "checkbox", "仅 DeepSeek 使用独立 Fetch。GPT 忽略此项。"),
 		field(weatherToolName, "逐日天气", "checkbox", "查询中国大陆城市或区县未来七天内的天气。"),
+		field(longTermMemoryToolName, "长期记忆", "checkbox", "允许助手在群聊和定时任务中查阅、更新本群共用的 Markdown 文档。每轮提供目录，正文按需读取。修改成功后立即保存。"),
 		field(scheduleToolName, "定时任务管理", "checkbox", "允许全体群成员和定时任务通过 AI 查看、创建、编辑、启停和删除本群所有任务。"),
 		field(imageGenerationToolName, "图片生成与编辑", "checkbox", "仅 GPT，默认关闭。开启后群聊和定时任务均可按需生图，可能额外计费。编辑原图需要开启图片理解。"),
 		field(codeInterpreterToolName, "代码执行与文件生成", "checkbox", "仅 GPT，默认关闭。开启后群聊和定时任务均可按需调用服务商托管的 Python 容器执行代码和生成文件，可能额外计费。"),
@@ -78,11 +79,12 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 			field("chat_seconds", "聊天总期限（秒）", "number", "1—900 秒，包含获取附件、上传解析和聊天生成。"),
 			{
 				Key: "tool_memory", Label: "工具记忆", Kind: "panel",
-				Hint: "勾选要限制跨轮保留的工具。所有群共用设置，每群单独计数。超过时间或轮数就清理所选工具的直接返回结果，保留问答和思考。全不勾选可关闭清理，不影响群工具授权。",
+				Hint: "勾选要限制跨轮保留的工具。所有群共用设置，每群单独计数。超过时间或轮数就清理所选工具的直接返回结果，保留问答和思考。全不勾选可关闭时间和轮数清理，不影响群工具授权。",
 				Fields: []sdk.ConfigurationField{
 					field(webSearchToolName, "独立网页搜索", "checkbox", "包括搜索候选和摘要。"),
 					field(webFetchToolName, "独立网页读取", "checkbox", "包括网页正文。"),
 					field(weatherToolName, "逐日天气", "checkbox", "包括预报和地点候选。"),
+					field(longTermMemoryToolName, "长期记忆", "checkbox", "按时间和轮数清理长期记忆工具的返回结果。无论是否勾选，文档内容变化后，旧版读取结果都会失效。"),
 					field("minutes", "保留时间（分钟）", "number", fmt.Sprintf("0—%d，从该轮发送确认时起算。任一数值为 0 时，结果仅供当轮使用。", maxToolMemoryMinutes)),
 					field("rounds", "保留工具问答轮数", "number", fmt.Sprintf("0—%d，所选工具共享轮数。同一轮多次调用只算一轮，普通聊天不计。", maxToolMemoryRounds)),
 				},
@@ -299,6 +301,10 @@ func (p *assistant) DocumentEditors(ctx context.Context) ([]sdk.DocumentEditor, 
 		ID: "group_memory", Label: "群聊记忆", Format: "json", MaxBytes: memoryLimit,
 		Fields: []sdk.ConfigurationField{field("group", "QQ群号", "text", "")},
 		Hint:   "可编辑摘要及保留的问答。保存时会更换记忆代次。",
+	}, {
+		ID: longTermMemoryToolName, Label: "长期记忆", Format: "text", MaxBytes: longTermMemoryLimit,
+		Fields: []sdk.ConfigurationField{field("group", "QQ群号", "text", "")},
+		Hint:   "编辑本群共享的 Markdown 原文。群工具关闭时仍可维护。请勿存放凭据或敏感隐私。",
 	}}, nil
 }
 
@@ -320,7 +326,7 @@ func (p *assistant) ReadDocument(ctx context.Context, editor, input string) (sdk
 	var selector struct {
 		Group string `json:"group"`
 	}
-	if editor != "group_memory" || decodeAction(input, &selector, sdk.MaxDocumentSelectorBytes) != nil {
+	if (editor != "group_memory" && editor != longTermMemoryToolName) || decodeAction(input, &selector, sdk.MaxDocumentSelectorBytes) != nil {
 		return sdk.Document{}, errors.New("文档选择无效")
 	}
 	target, err := groupTarget(selector.Group)
@@ -329,6 +335,10 @@ func (p *assistant) ReadDocument(ctx context.Context, editor, input string) (sdk
 	}
 	p.stateMu.Lock()
 	defer p.stateMu.Unlock()
+	if editor == longTermMemoryToolName {
+		doc, _, err := p.readLongTerm(target)
+		return doc, err
+	}
 	m, _, err := p.readMemory(target)
 	if err != nil {
 		return sdk.Document{}, err
@@ -337,10 +347,13 @@ func (p *assistant) ReadDocument(ctx context.Context, editor, input string) (sdk
 }
 
 func (p *assistant) SaveDocument(ctx context.Context, editor, key, revision, content string) (sdk.Document, error) {
-	var incoming memoryFile
 	group, ok := strings.CutPrefix(key, "group-")
-	if editor != "group_memory" || !ok || decodeAction(content, &incoming, memoryLimit) != nil || !validMemory(incoming) {
-		return sdk.Document{}, errors.New("记忆 JSON 或文档定位无效")
+	if !ok || editor != "group_memory" && editor != longTermMemoryToolName {
+		return sdk.Document{}, errors.New("文档定位无效")
+	}
+	var incoming memoryFile
+	if editor == "group_memory" && (decodeAction(content, &incoming, memoryLimit) != nil || !validMemory(incoming)) {
+		return sdk.Document{}, errors.New("记忆 JSON 无效")
 	}
 	target, err := groupTarget(group)
 	if err != nil {
@@ -350,6 +363,10 @@ func (p *assistant) SaveDocument(ctx context.Context, editor, key, revision, con
 	defer p.stateMu.Unlock()
 	if _, err := p.managementConfig(ctx, ""); err != nil {
 		return sdk.Document{}, err
+	}
+	if editor == longTermMemoryToolName {
+		doc, _, err := p.updateLongTerm(target, revision, func(string) (string, error) { return content, nil })
+		return doc, err
 	}
 	m, old, err := p.readMemory(target)
 	if err != nil {

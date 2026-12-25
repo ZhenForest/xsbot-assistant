@@ -124,20 +124,21 @@ type serverUsage struct {
 }
 
 type usage struct {
-	imageBytes      int
-	ScheduleWritten bool        `json:"schedule_written,omitempty"`
-	Input           int64       `json:"input_tokens,omitempty"`
-	Output          int64       `json:"output_tokens,omitempty"`
-	Model           int         `json:"model_calls,omitempty"`
-	Tools           int         `json:"tool_calls,omitempty"`
-	Search          int         `json:"search_calls,omitempty"`
-	Fetch           int         `json:"fetch_calls,omitempty"`
-	Weather         int         `json:"weather_api_calls,omitempty"`
-	Images          int         `json:"image_generation_calls,omitempty"`
-	CodeCalls       int         `json:"code_interpreter_calls,omitempty"`
-	Files           int         `json:"generated_files,omitempty"`
-	Server          serverUsage `json:"server_tool_use,omitzero"`
-	ServerErrors    []string    `json:"server_tool_errors,omitempty"`
+	imageBytes            int
+	ScheduleWritten       bool        `json:"schedule_written,omitempty"`
+	LongTermMemoryWritten bool        `json:"long_term_memory_written,omitempty"`
+	Input                 int64       `json:"input_tokens,omitempty"`
+	Output                int64       `json:"output_tokens,omitempty"`
+	Model                 int         `json:"model_calls,omitempty"`
+	Tools                 int         `json:"tool_calls,omitempty"`
+	Search                int         `json:"search_calls,omitempty"`
+	Fetch                 int         `json:"fetch_calls,omitempty"`
+	Weather               int         `json:"weather_api_calls,omitempty"`
+	Images                int         `json:"image_generation_calls,omitempty"`
+	CodeCalls             int         `json:"code_interpreter_calls,omitempty"`
+	Files                 int         `json:"generated_files,omitempty"`
+	Server                serverUsage `json:"server_tool_use,omitzero"`
+	ServerErrors          []string    `json:"server_tool_errors,omitempty"`
 }
 
 // Each confirmed message is a durable prefix of the plan. The first entry

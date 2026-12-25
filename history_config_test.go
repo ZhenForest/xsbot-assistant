@@ -164,7 +164,7 @@ func TestMemoryStorageAcrossProfiles(t *testing.T) {
 		if err != nil || len(history.Entries) != len(m.Entries) {
 			t.Fatal("unexpected summary", err)
 		}
-		if err := p.appendMemory(target, history, next, c.ToolMemory); err != nil {
+		if err := p.appendMemory(job, history, next); err != nil {
 			t.Fatal(err)
 		}
 		m, raw, err = p.readMemory(target)

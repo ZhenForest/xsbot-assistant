@@ -47,7 +47,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 				}
 			}
 		}
-		if !slices.Equal(fields, []string{webSearchToolName, webFetchToolName, weatherToolName, scheduleToolName, imageGenerationToolName, codeInterpreterToolName}) {
+		if !slices.Equal(fields, []string{webSearchToolName, webFetchToolName, weatherToolName, longTermMemoryToolName, scheduleToolName, imageGenerationToolName, codeInterpreterToolName}) {
 			t.Fatalf("tool checkboxes: %v", fields)
 		}
 		var values map[string]any
@@ -70,6 +70,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	if _, ok := first["tools"]; ok || first[weatherToolName] != true || first[webFetchToolName] != true || first[webSearchToolName] != false ||
 		first[scheduleToolName] != false || second[weatherToolName] != false || second[webFetchToolName] != false ||
 		second[scheduleToolName] != false || second[webSearchToolName] != true ||
+		first[longTermMemoryToolName] != false || second[longTermMemoryToolName] != false ||
 		first[imageGenerationToolName] != false || second[imageGenerationToolName] != false ||
 		first[codeInterpreterToolName] != false || second[codeInterpreterToolName] != false {
 		t.Fatalf("bad preselection: %v", rows)
@@ -78,6 +79,11 @@ func TestGroupToolCheckboxes(t *testing.T) {
 		t.Fatal("image rendering must be opt-in")
 	}
 	first["allow_render"] = true
+	delete(first, longTermMemoryToolName)
+	if err := save(rev, values); err == nil || !strings.Contains(err.Error(), "重新读取") {
+		t.Fatal("accepted partial pre-upgrade form", err)
+	}
+	first[longTermMemoryToolName] = true
 	first[webSearchToolName] = true
 	first[scheduleToolName] = true
 	first[webFetchToolName] = false
@@ -88,7 +94,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	}
 	before := legacy.Groups[0]
 	before.AllowRender = true
-	before.Tools = "code_interpreter,get_weather,image_generation,manage_schedule,web_search"
+	before.Tools = "code_interpreter,get_weather,image_generation,long_term_memory,manage_schedule,web_search"
 	stored, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +108,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	rev, values, rows = read()
 	first = rows[0].(map[string]any)
 	if first[webSearchToolName] != true || first[scheduleToolName] != true || first[webFetchToolName] != false || first["allow_render"] != true ||
-		first[imageGenerationToolName] != true || first[codeInterpreterToolName] != true {
+		first[imageGenerationToolName] != true || first[codeInterpreterToolName] != true || first[longTermMemoryToolName] != true {
 		t.Fatalf("lost selection: %v", first)
 	}
 	delete(first, webSearchToolName)
@@ -112,6 +118,7 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	first[webSearchToolName] = false
 	first[scheduleToolName] = false
 	first[weatherToolName] = false
+	first[longTermMemoryToolName] = false
 	first[imageGenerationToolName] = false
 	first[codeInterpreterToolName] = false
 	first["tools"] = "web_fetch"

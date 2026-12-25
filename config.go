@@ -25,15 +25,16 @@ const (
 )
 
 type toolMemorySettings struct {
-	Search  bool `json:"web_search"`
-	Fetch   bool `json:"web_fetch"`
-	Weather bool `json:"get_weather"`
-	Minutes int  `json:"minutes"`
-	Rounds  int  `json:"rounds"`
+	Search         bool `json:"web_search"`
+	Fetch          bool `json:"web_fetch"`
+	Weather        bool `json:"get_weather"`
+	LongTermMemory bool `json:"long_term_memory"`
+	Minutes        int  `json:"minutes"`
+	Rounds         int  `json:"rounds"`
 }
 
 func defaultToolMemory() toolMemorySettings {
-	return toolMemorySettings{Search: true, Fetch: true, Minutes: 60, Rounds: 10}
+	return toolMemorySettings{Search: true, Fetch: true, LongTermMemory: true, Minutes: 60, Rounds: 10}
 }
 
 type groupSettings struct {
@@ -137,13 +138,14 @@ type configForm struct {
 // and the running permission checks keep the same normalized tool names.
 type groupForm struct {
 	groupSettings
-	Schedule    *bool   `json:"manage_schedule,omitempty"`
-	LegacyTools *string `json:"tools,omitempty"`
-	Search      *bool   `json:"web_search,omitempty"`
-	Fetch       *bool   `json:"web_fetch,omitempty"`
-	Weather     *bool   `json:"get_weather,omitempty"`
-	Images      *bool   `json:"image_generation,omitempty"`
-	Code        *bool   `json:"code_interpreter,omitempty"`
+	Schedule       *bool   `json:"manage_schedule,omitempty"`
+	LegacyTools    *string `json:"tools,omitempty"`
+	Search         *bool   `json:"web_search,omitempty"`
+	Fetch          *bool   `json:"web_fetch,omitempty"`
+	Weather        *bool   `json:"get_weather,omitempty"`
+	LongTermMemory *bool   `json:"long_term_memory,omitempty"`
+	Images         *bool   `json:"image_generation,omitempty"`
+	Code           *bool   `json:"code_interpreter,omitempty"`
 }
 
 // These fields shadow the embedded groups and tools fields at the JSON boundary.
@@ -157,6 +159,7 @@ func (g groupForm) toolFields() map[string]*bool {
 	return map[string]*bool{
 		scheduleToolName: g.Schedule, webSearchToolName: g.Search, webFetchToolName: g.Fetch,
 		weatherToolName: g.Weather, imageGenerationToolName: g.Images, codeInterpreterToolName: g.Code,
+		longTermMemoryToolName: g.LongTermMemory,
 	}
 }
 
@@ -164,7 +167,7 @@ func (f configForm) MarshalJSON() ([]byte, error) {
 	form := managementForm{formFields: formFields(f), Groups: make([]groupForm, len(f.Groups))}
 	for i, group := range f.Groups {
 		row := groupForm{
-			groupSettings: group, Schedule: new(bool),
+			groupSettings: group, Schedule: new(bool), LongTermMemory: new(bool),
 			Search: new(bool), Fetch: new(bool), Weather: new(bool), Images: new(bool), Code: new(bool),
 		}
 		fields := row.toolFields()

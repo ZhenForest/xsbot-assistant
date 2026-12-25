@@ -18,7 +18,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.9.4",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.9.5",
 	Description: "群聊、图文回复、文件生成、工具调用与定时群消息",
 }
 
@@ -46,6 +46,7 @@ type task struct {
 	enqueued         time.Time
 	cancel           context.CancelFunc
 	toolResults      map[string]savedToolResult
+	longTerm         longTermContext
 	responseUploads  []string
 	code             responseCode
 	webSources       []webSource
@@ -61,7 +62,8 @@ type assistant struct {
 	// spans network or disk I/O. When both are needed, stateMu comes first.
 	mu                sync.Mutex
 	stateMu           sync.Mutex
-	progress          map[string]planProgress // protected by stateMu
+	progress          map[string]planProgress    // protected by stateMu
+	outlines          map[string]outlinePosition // protected by stateMu
 	host              sdk.Host
 	dir               string
 	client            *http.Client
@@ -97,6 +99,7 @@ func newAssistant() *assistant {
 	transport.MaxConnsPerHost = 4
 	p := &assistant{
 		progress: make(map[string]planProgress),
+		outlines: make(map[string]outlinePosition),
 		now:      time.Now, modelSlots: make(chan struct{}, 2), wake: make(chan struct{}, 1),
 		done: make(chan struct{}), epochs: make(map[string]uint64), gates: make(map[string]*gate),
 		active: make(map[string]*task), busyChats: make(map[string]bool),
@@ -524,6 +527,8 @@ func (p *assistant) managementConfig(ctx context.Context, revision string) (*con
 	return p.config, nil
 }
 
+// The caller holds stateMu through both the disk write and publication.
+// This also serializes revocation with document commits and outline updates.
 func (p *assistant) commitConfig(ctx context.Context, c *config) error {
 	if _, err := p.managementConfig(ctx, ""); err != nil {
 		return err
@@ -546,6 +551,9 @@ func (p *assistant) publishConfig(c *config) {
 	p.mu.Lock()
 	for _, g := range p.config.Groups {
 		newGroup, ok := c.group(g.ID)
+		if !ok || !slices.Contains(tokens(newGroup.Tools), longTermMemoryToolName) {
+			delete(p.outlines, g.ID)
+		}
 		if !ok {
 			p.epochs[g.ID]++
 		}

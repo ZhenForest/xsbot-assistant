@@ -299,7 +299,7 @@ func TestScheduleRetryMemory(t *testing.T) {
 					closeTestPlugin(t, p)
 					p = pluginForTest(t, h, clock.now, tr)
 				case "new_chat":
-					if err := p.appendMemory(target, m, newTurn, cfg.ToolMemory); err != nil {
+					if err := p.appendMemory(&task{target: target, config: cfg}, m, newTurn); err != nil {
 						t.Fatal(err)
 					}
 				case "clear":

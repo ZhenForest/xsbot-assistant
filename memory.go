@@ -230,16 +230,15 @@ func (s toolMemorySettings) selected(name string) bool {
 		return s.Fetch
 	case weatherToolName:
 		return s.Weather
+	case longTermMemoryToolName:
+		return s.LongTermMemory
 	}
 	return false
 }
 
 // Only mutate the task's private history. Calls, including previously expired
 // ones, determine rank. The native server trace is never rewritten.
-func (s toolMemorySettings) expire(entries []memoryEntry, now time.Time) {
-	if !s.Search && !s.Fetch && !s.Weather {
-		return
-	}
+func (s toolMemorySettings) expire(entries []memoryEntry, now time.Time, doc *sdk.Document) {
 	cutoff := now.Add(-time.Duration(s.Minutes) * time.Minute)
 	rounds := 0
 	for i := len(entries) - 1; i >= 0; i-- {
@@ -254,15 +253,15 @@ func (s toolMemorySettings) expire(entries []memoryEntry, now time.Time) {
 		counted := false
 		for _, step := range trace.Steps {
 			for j, call := range step.Calls {
-				if !s.selected(call.Function.Name) {
-					continue
-				}
-				if !counted {
+				name := call.Function.Name
+				selected := s.selected(name)
+				if selected && !counted {
 					rounds++
 					counted = true
 				}
-				if rounds > s.Rounds || s.Minutes == 0 || e.Confirmed.IsZero() ||
-					e.Confirmed.Before(cutoff) || e.Confirmed.After(now) {
+				expired := selected && (rounds > s.Rounds || s.Minutes == 0 || e.Confirmed.IsZero() ||
+					e.Confirmed.Before(cutoff) || e.Confirmed.After(now))
+				if expired || name == longTermMemoryToolName && doc != nil && staleLongTermResult(step.Results[j], doc.Revision) {
 					step.Results[j] = expiredToolResult
 				}
 			}
@@ -311,7 +310,8 @@ func (r *pendingReply) history(m memoryFile) memoryFile {
 	return m
 }
 
-func (p *assistant) appendMemory(target sdk.Target, m memoryFile, entry memoryEntry, policy toolMemorySettings) error {
+func (p *assistant) appendMemory(t *task, m memoryFile, entry memoryEntry) error {
+	target := t.target
 	current, old, err := p.readMemory(target)
 	if err != nil {
 		return err
@@ -324,7 +324,7 @@ func (p *assistant) appendMemory(target sdk.Target, m memoryFile, entry memoryEn
 	}
 	m.Revision = newID()
 	m.Entries = append(slices.Clone(m.Entries), entry)
-	policy.expire(m.Entries, p.now())
+	t.config.ToolMemory.expire(m.Entries, p.now(), p.taskDocument(t))
 	b, err := marshalMemory(m)
 	if err != nil {
 		return err
@@ -370,10 +370,12 @@ func (p *assistant) invalidateGroup(id string) {
 
 // A conversation contains group data, before either protocol encodes it.
 type conversation struct {
-	system  string
-	history memoryFile
-	current []memoryPart
-	tools   []string
+	system    string
+	outline   string
+	outlineAt int
+	history   memoryFile
+	current   []memoryPart
+	tools     []string
 }
 
 func chatConversation(t *task, g groupSettings, m memoryFile, current []memoryPart) conversation {
@@ -392,7 +394,17 @@ func chatConversation(t *task, g groupSettings, m memoryFile, current []memoryPa
 	if g.AllowRender {
 		system += "\n\n【图片渲染】\n你可以自主决定是否把整篇最终回答渲染为一张图片。需要图片时在首行单独写 " + renderMarker + "，从第二行开始写完整的 Markdown 正文。行内公式用 $...$，独立公式用 $$...$$。普通文字回复不要加标记。"
 	}
-	return conversation{system: system, history: m, current: current, tools: allowed}
+	c := conversation{system: system, history: m, current: current, tools: allowed}
+	if t.longTerm.outline != "" && slices.Contains(allowed, longTermMemoryToolName) {
+		c.outline, c.outlineAt = t.longTerm.outline, len(m.Entries)
+		for i, e := range m.Entries {
+			if e.ID == t.longTerm.before && e.Kind == "chat" {
+				c.outlineAt = i
+				break
+			}
+		}
+	}
+	return c
 }
 
 func (m memoryFile) summaryText() string {
