@@ -182,7 +182,7 @@ func TestResponsesRetryBoundaries(t *testing.T) {
 			if !errors.Is(err, context.Canceled) || job.run.Usage.Model != 2 {
 				t.Fatal(err, job.run.Usage.Model)
 			}
-			_, err = p.requestResponses(t.Context(), job, nil, responseOptions{}, modelCallLimit-1)
+			_, err = p.requestResponses(t.Context(), job, nil, responseOptions{}, summaryCallLimit)
 			if !errors.Is(err, httpStatus(503)) || job.run.Usage.Model != 3 {
 				t.Fatal(err, job.run.Usage.Model)
 			}

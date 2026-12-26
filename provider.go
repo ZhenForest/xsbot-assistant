@@ -22,7 +22,11 @@ type httpStatus int
 
 func (h httpStatus) Error() string { return fmt.Sprintf("http_%d", h) }
 
-const modelCallLimit = 4
+const (
+	toolCallLimit    = 10
+	modelCallLimit   = toolCallLimit + 1 // Allow a final answer after sequential tool calls.
+	summaryCallLimit = 3
+)
 
 // Keep public diagnostic codes stable while distinguishing temporary failures.
 type transientFailure string

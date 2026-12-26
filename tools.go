@@ -92,7 +92,7 @@ func (p *assistant) replayable(c *config, allowed []string, name string) bool {
 
 // Validate the whole batch before the first side effect.
 func (p *assistant) runFunctions(ctx context.Context, t *task, allowed []string, calls []functionCall) ([]string, error) {
-	if t.run.Usage.Model >= modelCallLimit || len(calls) > 3 {
+	if t.run.Usage.Model >= modelCallLimit || len(calls) > toolCallLimit {
 		return nil, errors.New("tool_budget_exhausted")
 	}
 	ids := map[string]bool{}
@@ -193,7 +193,7 @@ func (p *assistant) invokeTool(ctx context.Context, t *task, id, name, arguments
 		}
 		return old.result, nil
 	}
-	if t.run.Usage.Tools >= 3 {
+	if t.run.Usage.Tools >= toolCallLimit {
 		return "", errors.New("tool_budget_exhausted")
 	}
 	t.run.Usage.Tools++

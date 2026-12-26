@@ -134,6 +134,57 @@ func TestLongTermMemoryOutlineAfterCurrentMessage(t *testing.T) {
 	}
 }
 
+func TestLocalToolCallLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		gpt      bool
+		batches  []int
+		executed int
+	}{
+		{"sequential", true, []int{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, 10},
+		{"batch", false, []int{10}, 10},
+		{"over_total", false, []int{10, 1}, 10},
+		{"over_batch", true, []int{11}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := 0
+			p := pluginForTest(t, &fakeHost{dir: t.TempDir()}, nil, func(*http.Request) (*http.Response, error) {
+				if request < len(tc.batches) {
+					calls := make([]toolCall, tc.batches[request])
+					for i := range calls {
+						calls[i] = memoryToolCall(fmt.Sprintf("read-%d-%d", request, i), `{"action":"read"}`)
+					}
+					request++
+					return memoryModelCalls(tc.gpt, calls...), nil
+				}
+				if tc.gpt {
+					return responseText("完成"), nil
+				}
+				return modelText("完成"), nil
+			})
+			configureMemoryChat(t, p, tc.gpt)
+			saveLongTermTest(t, p, "# 章节\n正文")
+			run := webTurn(t, p, 1)
+			if run.Usage.Tools != tc.executed {
+				t.Fatal(run)
+			}
+			if strings.HasPrefix(tc.name, "over_") {
+				if run.ChatFailure != "tool:tool_budget_exhausted" {
+					t.Fatal(run)
+				}
+				return
+			}
+			if run.Usage.Model != len(tc.batches)+1 || run.Memory != "memory_committed" {
+				t.Fatal(run)
+			}
+			m := readChatMemoryTest(t, p, "103")
+			if len(m.Entries) != 1 || m.Entries[0].Reasoning == nil || len(m.Entries[0].Reasoning.Steps) != len(tc.batches) {
+				t.Fatal("incomplete tool history")
+			}
+		})
+	}
+}
+
 func TestLongTermMemorySameTurnAndModelSwitch(t *testing.T) {
 	const edit = `{ "action":"edit", "section":1, "old_text":"旧正文", "new_text":"新正文" }`
 	calls := []toolCall{

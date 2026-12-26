@@ -85,11 +85,11 @@ func rememberFunctions(calls []functionCall, results []string) reasoningStep {
 }
 
 func (r *rememberedReasoning) valid(legacy bool) bool {
-	if !opaqueID(r.Provider) || len(r.Steps) > 3 || (!legacy && r.Final == nil && len(r.Steps) == 0) {
+	if !opaqueID(r.Provider) || len(r.Steps) > modelCallLimit-1 || (!legacy && r.Final == nil && len(r.Steps) == 0) {
 		return false
 	}
 	for _, step := range r.Steps {
-		if len(step.Calls) == 0 || len(step.Calls) > 3 || len(step.Calls) != len(step.Results) ||
+		if len(step.Calls) == 0 || len(step.Calls) > toolCallLimit || len(step.Calls) != len(step.Results) ||
 			step.ServerCalls != "" && (!legacy || !json.Valid([]byte(step.ServerCalls))) {
 			return false
 		}
@@ -436,7 +436,7 @@ func (p *assistant) compress(ctx context.Context, t *task, g groupSettings, m me
 	for len(m.Entries) >= c.MaxRounds || !p.fitsConversation(t, chatConversation(t, g, m, current)) ||
 		(len(m.Entries) > c.KeepRounds && m.needsStorageSummary(current)) {
 		older := len(m.Entries) - c.KeepRounds
-		if older <= 0 || t.run.Usage.Model >= modelCallLimit-1 {
+		if older <= 0 || t.run.Usage.Model >= summaryCallLimit {
 			if i := slices.IndexFunc(m.Entries, func(e memoryEntry) bool { return e.Web != nil }); i >= 0 {
 				m.Entries[i].Web = nil
 				continue
@@ -449,7 +449,7 @@ func (p *assistant) compress(ctx context.Context, t *task, g groupSettings, m me
 		if batch == 0 {
 			return m, errors.New("summary_input_too_large")
 		}
-		summary, err := p.completeText(ctx, t, summaryConversation(m, batch), c.SummaryTokens, modelCallLimit-1, memorySummaryLimit)
+		summary, err := p.completeText(ctx, t, summaryConversation(m, batch), c.SummaryTokens, summaryCallLimit, memorySummaryLimit)
 		if err != nil {
 			return m, err
 		}
