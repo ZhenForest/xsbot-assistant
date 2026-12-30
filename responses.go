@@ -9,7 +9,10 @@ import (
 
 func (p *assistant) responsesChat(ctx context.Context, t *task, c conversation) (chatAnswer, string, error) {
 	input := p.responsesInput(t, c)
-	progress := func(text string) { p.sendProgress(ctx, t, text) }
+	var progress func(string)
+	if t.run.ScheduleID != "" {
+		progress = func(text string) { p.sendProgress(ctx, t, text) }
+	}
 	var answer chatAnswer
 	for {
 		if !input.fits(t.config.InputBudget) {

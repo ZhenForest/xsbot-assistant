@@ -79,7 +79,7 @@ func TestSpreadsheetAttachmentAcceptsParsedSize(t *testing.T) {
 			if !bytes.Contains(body, []byte(`"type":"file","file_id":"file-api-sheet"`)) {
 				t.Errorf("spreadsheet missing from model request: %s", body)
 			}
-			return modelText("表格摘要"), nil
+			return modelText("[SAY]\n表格摘要"), nil
 		default:
 			return nil, fmt.Errorf("unexpected endpoint %s", r.URL.Path)
 		}
@@ -154,13 +154,13 @@ func TestFileAttachmentSwitchesAndHistory(t *testing.T) {
 					!bytes.Contains(body, []byte("[发言者提供了文件附件，未附带文字问题]")) || bytes.Contains(body, []byte("请概述这份附件")) {
 					t.Errorf("expected file and neutral attachment label: %s", body)
 				}
-				return jsonResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"合同摘要","reasoning_content":"本轮文档内容"}}]}`), nil
+				return jsonResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"[SAY]\n合同摘要","reasoning_content":"本轮文档内容"}}]}`), nil
 			}
 			if bytes.Contains(body, []byte("file-api-contract")) || bytes.Contains(body, []byte("本轮文档内容")) ||
 				!bytes.Contains(body, []byte("合同.pdf")) || !bytes.Contains(body, []byte("合同摘要")) {
 				t.Errorf("unexpected conversation history: %s", body)
 			}
-			return modelText("跟进答复"), nil
+			return modelText("[SAY]\n跟进答复"), nil
 		default:
 			return nil, fmt.Errorf("unexpected endpoint %s", r.URL.Path)
 		}

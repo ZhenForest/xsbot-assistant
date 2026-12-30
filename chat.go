@@ -48,7 +48,7 @@ func nameOf(s sdk.Sender) string {
 // and resource tokens are copied as values; SDK metadata trees are discarded.
 func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPart, error) {
 	maxImages, maxSegments, maxTokens := deepSeekImageCount, 256, 64<<10
-	if protocol == "responses" {
+	if protocol == "responses" || protocol == "record" {
 		maxImages, maxSegments, maxTokens = responsesImageCount, 256+responsesImageCount, 1<<20
 	}
 	if len(m.Segments) > maxSegments {
@@ -56,7 +56,7 @@ func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPar
 	}
 	parts := []chatPart{{text: "[发言者：" + sender + "]\n"}}
 	var segs, text, tokensSize, images int
-	var triggers, hasQuestion, hasAttachment, hasQuotedContent bool
+	var hasQuestion, hasAttachment, hasQuotedContent bool
 	var add func(sdk.Segment, bool) error
 	add = func(s sdk.Segment, quoted bool) error {
 		segs++
@@ -68,13 +68,15 @@ func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPar
 		case sdk.Text:
 			if strings.TrimSpace(s.Text) != "" {
 				parts = append(parts, chatPart{text: strings.Clone(s.Text)})
-				triggers = triggers || !quoted
 				hasQuestion = hasQuestion || !quoted
 			}
 		case sdk.Face:
 			parts = append(parts, chatPart{text: sdk.QQFaceText(s)})
-			triggers = triggers || !quoted
 		case sdk.Image:
+			if protocol == "record" {
+				parts = append(parts, chatPart{text: "[图片]"})
+				break
+			}
 			images++
 			var token string
 			if s.Resource != nil {
@@ -85,7 +87,6 @@ func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPar
 				return errors.New("image_budget_exhausted")
 			}
 			parts = append(parts, chatPart{image: true, token: strings.Clone(token)})
-			triggers = triggers || !quoted
 		case sdk.Mention:
 			parts = append(parts, chatPart{text: fmt.Sprintf("[提及 QQ %d]", s.UserID)})
 		case sdk.MentionAll:
@@ -116,8 +117,8 @@ func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPar
 			hasQuotedContent = hasQuotedContent || len(parts) > before
 			parts = append(parts, chatPart{text: "\n[引用结束]\n"})
 		case sdk.File:
-			if !m.WasAtBot {
-				parts = append(parts, chatPart{text: "[含未读取的消息段]"})
+			if !m.WasAtBot || protocol == "record" {
+				parts = append(parts, chatPart{text: "[文件]"})
 				break
 			}
 			attachment := captureAttachment(s)
@@ -126,7 +127,7 @@ func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPar
 				return errors.New("input_too_large")
 			}
 			parts = append(parts, chatPart{attachment: &attachment})
-			hasAttachment, triggers = true, true
+			hasAttachment = true
 		case sdk.Record, sdk.Video, sdk.MarketFace, sdk.Forward, sdk.Card, sdk.XML, sdk.Markdown:
 			parts = append(parts, chatPart{text: "[含未读取的消息段]"})
 		}
@@ -137,8 +138,8 @@ func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPar
 			return nil, err
 		}
 	}
-	if !triggers && !(m.WasAtBot && hasQuotedContent) {
-		return nil, errors.New("no_chat_content")
+	if m.WasAtBot && m.Ref.ID != 0 {
+		parts[0].text += "[直接 @ 机器人]\n"
 	}
 	if hasAttachment && !hasQuestion {
 		parts = append(parts, chatPart{text: "\n[发言者提供了文件附件，未附带文字问题]"})
@@ -177,6 +178,14 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 	}
 	p.stateMu.Lock()
 	m, _, err := p.readMemory(t.target)
+	p.mu.Lock()
+	t.protected = map[string]bool{}
+	for _, next := range p.chatQueue {
+		if next.run.Group == t.run.Group && next.ref.ID != 0 {
+			t.protected[decimal(next.ref.ID)] = true
+		}
+	}
+	p.mu.Unlock()
 	p.stateMu.Unlock()
 	if err != nil {
 		p.chatFailure(ctx, t, "memory", err)
@@ -186,6 +195,14 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 	if !ok {
 		p.finish(t, "canceled", "group_unconfigured")
 		return
+	}
+	if t.proactive() {
+		t.botID = m.BotID
+		t.messageAt = p.now()
+		if m.Seen == m.Latest {
+			p.finish(t, "skipped", "no_new_messages")
+			return
+		}
 	}
 	reply := t.run.Pending
 	if len(t.run.Deliveries) > 0 && (reply == nil || reply.MediaDigest == "" || reply.Entry.ID != t.run.ID ||
@@ -237,12 +254,29 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 			t.run.LegacyAnswer = ""
 		}
 	}
+	if t.run.Trigger != "" {
+		if err := p.commitDecision(ctx, t, m, reply); err != nil {
+			p.finishError(t, ctx, "decision", err)
+			return
+		}
+		if t.run.Decision == "pass" {
+			p.finish(t, "silent", "")
+			return
+		}
+		if t.quote != nil && !p.checkQuote(ctx, *t.quote) {
+			p.finish(t, "failed", "quote_unavailable")
+			return
+		}
+	}
 	p.deliverAnswer(ctx, t, g, m, reply)
 }
 
 func (p *assistant) deliverAnswer(ctx context.Context, t *task, g groupSettings, m memoryFile, reply *pendingReply) {
 	plan := p.answerParts(ctx, t, g, reply)
 	p.publish(ctx, t, plan, func(confirmed time.Time) error {
+		if t.run.Trigger != "" {
+			return p.recordConfirmed(t, reply, confirmed)
+		}
 		entry := reply.Entry
 		entry.Confirmed = confirmed
 		return p.appendMemory(t, reply.history(m), entry)
@@ -309,8 +343,34 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 	}
 	entry.Reasoning = reply.reasoning
 	pending := newPendingReply(entry, m, history)
+	if t.run.Trigger != "" {
+		d, err := parseDecision(reply.content, len(c.refs))
+		if err != nil {
+			return nil, "decision", err
+		}
+		if d.pass {
+			pending.Entry.Reason = d.reason
+			t.run.Decision = "pass"
+			return pending, "", nil
+		}
+		if d.quote != 0 {
+			t.quote = &c.refs[d.quote-1]
+		}
+		reply.content = d.content
+	}
 	if err := pending.setAnswer(reply.content); err != nil {
 		return nil, "model", err
+	}
+	if t.run.Trigger != "" {
+		if len(pending.media) > 0 && pending.media[0].File != nil {
+			t.ref = sdk.MessageRef{}
+		} else if t.quote != nil {
+			t.ref = t.quote.ref
+		}
+		if t.ref.ID != 0 {
+			t.run.QuoteID = decimal(t.ref.ID)
+		}
+		t.run.Decision = "say"
 	}
 	return pending, "", nil
 }
@@ -324,7 +384,7 @@ func (p *assistant) chatFailure(ctx context.Context, t *task, phase string, err 
 	if asciiToken(err.Error(), 64) {
 		t.run.ChatFailure += ":" + err.Error()
 	}
-	if t.run.ScheduleID != "" {
+	if t.run.ScheduleID != "" || t.proactive() || phase == "decision" {
 		p.finishError(t, ctx, phase, err)
 		return
 	}

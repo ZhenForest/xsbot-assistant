@@ -203,7 +203,7 @@ func TestResponsesNineImagesAndAV(t *testing.T) {
 			if bytes.Count(raw, []byte(`"type":"input_image"`)) != 9 {
 				t.Error("image count")
 			}
-			return jsonResponse(`{"status":"completed","output":[{"type":"video_read_call","execution":"server"},{"type":"video_read_call_output"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`), nil
+			return jsonResponse(`{"status":"completed","output":[{"type":"video_read_call","execution":"server"},{"type":"video_read_call_output"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"[SAY]\nok"}]}]}`), nil
 		}
 		return nil, fmt.Errorf("unexpected endpoint %s", r.URL.Path)
 	})
@@ -228,7 +228,7 @@ func TestResponsesNineImagesAndAV(t *testing.T) {
 		t.Fatal(r)
 	}
 	memory, raw, err := p.readMemory(m.Ref.Target)
-	if err != nil || len(memory.Entries) != 1 || bytes.Contains(raw, []byte("file-abc")) || bytes.Contains(raw, []byte("base64,")) {
+	if err != nil || len(memory.Entries) != 2 || bytes.Contains(raw, []byte("file-abc")) || bytes.Contains(raw, []byte("base64,")) {
 		t.Fatal("invalid or leaked memory", err)
 	}
 	m = groupMessage(902, "fail")

@@ -67,10 +67,10 @@ func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 					!result.Data.SourceTime.Equal(time.Date(2026, 11, 24, 18, 55, 0, 0, messageZone)) {
 					t.Errorf("wrong forecast passed back to LLM: %s", text)
 				}
-				return modelText(forecastReply), nil
+				return modelText("[SAY]\n" + forecastReply), nil
 			}
 			if strings.Contains(text, "先别查") {
-				return modelText(noLookupReply), nil
+				return modelText("[SAY]\n" + noLookupReply), nil
 			}
 			if strings.Contains(text, "那明天的天气呢") && !strings.Contains(string(body), "我要南京鼓楼") {
 				t.Errorf("follow-up request lost the earlier location: %s", body)
@@ -124,13 +124,14 @@ func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 	p.stateMu.Lock()
 	memory, raw, err := p.readMemory(target)
 	p.stateMu.Unlock()
-	if err != nil || len(memory.Entries) != 3 {
+	if err != nil || len(memory.Entries) != 6 {
 		t.Fatalf("weather memory: %#v, %v", memory, err)
 	}
 	if strings.Contains(string(raw), `"sources"`) {
 		t.Fatal("weather links stored separately")
 	}
-	for i, entry := range memory.Entries[:2] {
+	for i := range 2 {
+		entry := memory.Entries[2*i+1]
 		if entry.Assistant != forecastReply || entry.Reasoning == nil || len(entry.Reasoning.Steps) != 1 ||
 			!strings.Contains(entry.Reasoning.Steps[0].Results[0], uapiForecastURL) {
 			t.Fatalf("unexpected forecast history %d: %#v", i, entry)
@@ -248,7 +249,7 @@ func TestDailyWeatherUsesEachDateAndOriginalMessageTime(t *testing.T) {
 					t.Errorf("wrong result for %s: %#v", want.id, message)
 				}
 			}
-			return modelText("两天的逐日预报。"), nil
+			return modelText("[SAY]\n" + "两天的逐日预报。"), nil
 		case "uapis.cn":
 			if req.URL.Query().Get("adcode") != "320106" {
 				t.Errorf("wrong forecast place: %s", req.URL)

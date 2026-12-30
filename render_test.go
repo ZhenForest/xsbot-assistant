@@ -55,7 +55,7 @@ func TestRenderAnswer(t *testing.T) {
 				if bytes.Contains(b, []byte(renderMarker)) != tc.enabled {
 					t.Error("permission not reflected in prompt")
 				}
-				return modelText(tc.answer), nil
+				return modelText("[SAY]\n" + tc.answer), nil
 			})
 			configureTest(t, p, func(f *configForm) {
 				f.Models[0].ModelKey = "mock"
@@ -69,6 +69,12 @@ func TestRenderAnswer(t *testing.T) {
 				t.Fatalf("calls %d, run %#v", renders.Load(), run)
 			}
 			sent := h.messages()
+			if tc.answer == renderMarker {
+				if len(sent) != 0 || run.Reason != "decision:invalid_decision" {
+					t.Fatal("empty rendered answer sent", sent, run)
+				}
+				return
+			}
 			if len(sent) != 1 || len(sent[0]) != 2 || sent[0][0].Kind != sdk.Reply || sent[0][0].Ref.ID != 21 {
 				t.Fatal("expected one quoted answer", sent)
 			}
@@ -85,10 +91,10 @@ func TestRenderAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.unknown {
-				if run.Status != "send_unknown" || len(m.Entries) != 0 {
+				if run.Status != "send_unknown" || len(m.Entries) != 1 || m.Entries[0].Kind != "incoming" {
 					t.Fatal("uncertain delivery persisted")
 				}
-			} else if run.Status != "sent" || len(m.Entries) != 1 || m.Entries[0].Assistant != tc.answer {
+			} else if run.Status != "sent" || len(m.Entries) != 2 || m.Entries[1].Assistant != tc.answer {
 				t.Fatalf("raw answer not preserved: %#v", m.Entries)
 			}
 		})
@@ -124,7 +130,7 @@ func TestRevokeRenderDuringCapture(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}}
-	p := pluginForTest(t, h, nil, func(*http.Request) (*http.Response, error) { return modelText("[RENDER]\nprivate"), nil })
+	p := pluginForTest(t, h, nil, func(*http.Request) (*http.Response, error) { return modelText("[SAY]\n[RENDER]\nprivate"), nil })
 	configureTest(t, p, func(f *configForm) {
 		f.Models[0].ModelKey = "mock"
 		f.Groups = []groupSettings{{ID: "103", AllowRender: true}}

@@ -52,7 +52,7 @@ func TestResponsesMultipleFilesInOneRequest(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		if n := requests.Add(1); n != 1 || r.URL.Path != "/v1/responses" || bytes.Contains(body, []byte(`"file_id"`)) {
 			t.Errorf("unexpected request %d to %s: %s", n, r.URL.Path, body)
-			return responseText("done"), nil
+			return responseText("[SAY]\ndone"), nil
 		}
 		var req struct {
 			Input []struct {
@@ -61,7 +61,7 @@ func TestResponsesMultipleFilesInOneRequest(t *testing.T) {
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
 			t.Errorf("request is not JSON: %v", err)
-			return responseText("done"), nil
+			return responseText("[SAY]\ndone"), nil
 		}
 		type filePart struct {
 			Type     string `json:"type"`
@@ -81,7 +81,7 @@ func TestResponsesMultipleFilesInOneRequest(t *testing.T) {
 		}
 		if len(parts) != len(files) {
 			t.Errorf("input_file count = %d, want %d: %s", len(parts), len(files), body)
-			return responseText("done"), nil
+			return responseText("[SAY]\ndone"), nil
 		}
 		for i, f := range files {
 			prefix := "data:" + f.mime + ";base64,"
@@ -90,7 +90,7 @@ func TestResponsesMultipleFilesInOneRequest(t *testing.T) {
 				t.Errorf("input_file %d = %q %q, want %q with %s", i, parts[i].Filename, parts[i].FileData, f.name, prefix)
 			}
 		}
-		return responseText("done"), nil
+		return responseText("[SAY]\ndone"), nil
 	})
 	configureTest(t, p, func(f *configForm) {
 		f.Models = append(f.Models, relayProfile())

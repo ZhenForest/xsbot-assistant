@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +17,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.9.7",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.10.0",
 	Description: "群聊、图文回复、文件生成、工具调用与定时群消息",
 }
 
@@ -31,6 +30,11 @@ var (
 )
 
 type task struct {
+	incomingID       string
+	requested        bool
+	botID            string
+	quote            *quoteTarget
+	protected        map[string]bool
 	run              runRecord
 	target           sdk.Target
 	ref              sdk.MessageRef
@@ -58,6 +62,9 @@ type gate struct {
 }
 
 type assistant struct {
+	inbox     []incoming
+	inboxWake chan struct{}
+	views     map[string]*groupView // guarded by mu
 	// mu covers admission and immutable configuration snapshots. It never
 	// spans network or disk I/O. When both are needed, stateMu comes first.
 	mu                sync.Mutex
@@ -97,8 +104,10 @@ func newAssistant() *assistant {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxConnsPerHost = 4
 	p := &assistant{
-		progress: make(map[string]planProgress),
-		now:      time.Now, modelSlots: make(chan struct{}, 2), wake: make(chan struct{}, 1),
+		progress:  make(map[string]planProgress),
+		inboxWake: make(chan struct{}, 1),
+		views:     make(map[string]*groupView),
+		now:       time.Now, modelSlots: make(chan struct{}, 2), wake: make(chan struct{}, 1),
 		done: make(chan struct{}), epochs: make(map[string]uint64), gates: make(map[string]*gate),
 		active: make(map[string]*task), busyChats: make(map[string]bool),
 		images:    make(map[imageKey]uploadedImage),
@@ -184,7 +193,9 @@ func (p *assistant) Init(ctx context.Context, h sdk.Host) error {
 	}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	p.started, p.config, p.open = p.now(), &cfg, true
-	p.wait.Add(1)
+	p.wait.Add(2)
+	p.syncViews(&cfg)
+	go p.storeIncoming()
 	go p.scheduler()
 	return nil
 }
@@ -228,22 +239,13 @@ func (p *assistant) Deliver(m sdk.Message) sdk.DeliveryResult {
 		m.BotID.State == sdk.Present && m.BotID.Value == m.Sender.ID {
 		return sdk.DeliveryResult{Reason: "unsupported_message"}
 	}
-	return p.deliver(m, nil, nil)
+	return p.acceptIncoming(m)
 }
 
-func (p *assistant) deliver(m sdk.Message, source *schedule, planned *runRecord) sdk.DeliveryResult {
+func (p *assistant) queueSchedule(m sdk.Message, source schedule, run runRecord) sdk.DeliveryResult {
 	now := p.now().UTC()
-	group := strconv.FormatInt(m.Ref.Target.ID, 10)
-	run := runRecord{Group: group, Origin: "chat", Created: now, Status: "claimed"}
-	sender := nameOf(m.Sender)
-	var scheduleRevision string
-	if source == nil {
-		run.ID = stableID("chat:" + conversationKey(m.Ref.Target) + ":" + strconv.FormatInt(m.Ref.ID, 10))
-	} else {
-		run = *planned
-		sender = "定时任务 scheduled_task/" + source.ID
-		scheduleRevision = source.Revision
-	}
+	group := run.Group
+	sender := "定时任务 scheduled_task/" + source.ID
 	messageAt, _ := messageTime(m)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -257,9 +259,15 @@ func (p *assistant) deliver(m sdk.Message, source *schedule, planned *runRecord)
 	if err != nil {
 		return sdk.DeliveryResult{Reason: err.Error()}
 	}
-	if source != nil && !p.config.scheduleActive(source.ID, source.Revision) {
+	if !p.config.scheduleActive(source.ID, source.Revision) {
 		return sdk.DeliveryResult{Reason: "schedule_inactive"}
 	}
+	return p.enqueueLocked(&task{run: run, epoch: p.epochs[group], target: m.Ref.Target, ref: m.Ref,
+		parts: parts, messageAt: messageAt, scheduleRevision: source.Revision, enqueued: now})
+}
+
+func (p *assistant) enqueueLocked(t *task) sdk.DeliveryResult {
+	run, group := t.run, t.run.Group
 	if _, ok := p.active[run.ID]; ok {
 		return sdk.DeliveryResult{Reason: "duplicate_message"}
 	}
@@ -275,11 +283,7 @@ func (p *assistant) deliver(m sdk.Message, source *schedule, planned *runRecord)
 	if !run.Notice && (len(p.chatQueue) >= 32 || groupPending >= 4) {
 		return sdk.DeliveryResult{Reason: "chat_queue_full"}
 	}
-	p.chatQueue = append(p.chatQueue, &task{
-		run: run, epoch: p.epochs[group], target: m.Ref.Target, ref: m.Ref,
-		senderID: m.Sender.ID, parts: parts, messageAt: messageAt,
-		scheduleRevision: scheduleRevision, enqueued: now,
-	})
+	p.chatQueue = append(p.chatQueue, t)
 	p.dispatchLocked()
 	return sdk.DeliveryResult{Accepted: true}
 }
@@ -560,6 +564,7 @@ func (p *assistant) publishConfig(c *config) {
 			}
 		}
 	}
+	p.syncViews(c)
 	p.config = c
 	for _, t := range p.active {
 		if p.checkTaskLocked(t) != nil {

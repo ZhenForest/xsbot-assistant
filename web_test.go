@@ -35,7 +35,7 @@ func TestWebLinkOnRequest(t *testing.T) {
 		if calls.Add(1) == 1 {
 			return webToolFixture("s", webSearchToolName, `{"query":"info"}`), nil
 		}
-		return jsonResponse(fmt.Sprintf(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q,"annotations":[{"type":"url_citation","url_citation":{"start_index":0,"end_index":3,"url":%q}}]}}]}`, answer, link)), nil
+		return jsonResponse(fmt.Sprintf(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q,"annotations":[{"type":"url_citation","url_citation":{"start_index":0,"end_index":3,"url":%q}}]}}]}`, "[SAY]\n"+answer, link)), nil
 	})
 	configureTest(t, p, func(f *configForm) {
 		f.Models[0].ModelKey = "simulated"
@@ -49,8 +49,8 @@ func TestWebLinkOnRequest(t *testing.T) {
 		t.Fatalf("reply changed: %+v %+v", run, h.messages())
 	}
 	mem, raw, err := p.readMemory(msg.Ref.Target)
-	if err != nil || len(mem.Entries) != 1 || mem.Entries[0].Assistant != answer ||
-		mem.Entries[0].LegacySources != "" || strings.Contains(string(raw), `"sources"`) {
+	if err != nil || len(mem.Entries) != 2 || mem.Entries[1].Assistant != answer ||
+		mem.Entries[1].LegacySources != "" || strings.Contains(string(raw), `"sources"`) {
 		t.Fatalf("internal URL: %+v %v", mem, err)
 	}
 }
@@ -214,7 +214,7 @@ func TestWebSearchFetchAndVisibleAnswer(t *testing.T) {
 					!page.Truncated || !strings.HasPrefix(page.Content, "正文") || len(content) > webResultLimit {
 					t.Errorf("wrong bounded page result: %#v (%v)", last, err)
 				}
-				return modelText("已读到版本变更。第二项也在原文里。"), nil
+				return modelText("[SAY]\n已读到版本变更。第二项也在原文里。"), nil
 			}
 		}
 		return nil, fmt.Errorf("unexpected request: %s", req.URL)
@@ -236,8 +236,8 @@ func TestWebSearchFetchAndVisibleAnswer(t *testing.T) {
 		t.Fatalf("QQ reply = %#v", sent)
 	}
 	memory, raw, err := p.readMemory(message.Ref.Target)
-	if err != nil || len(memory.Entries) != 1 || memory.Entries[0].Assistant != wantReply ||
-		memory.Entries[0].LegacySources != "" || strings.Contains(string(raw), `"sources"`) {
+	if err != nil || len(memory.Entries) != 2 || memory.Entries[1].Assistant != wantReply ||
+		memory.Entries[1].LegacySources != "" || strings.Contains(string(raw), `"sources"`) {
 		t.Fatalf("unexpected web history = %#v (%v)", memory, err)
 	}
 }

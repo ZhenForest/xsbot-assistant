@@ -46,10 +46,20 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 			break
 		}
 	}
+	minutes := func(key, label, value string) sdk.ConfigurationField {
+		f := field(key, label+"（分钟）", "number", "正整数。间隔上下限相同时固定，建议活跃间隔比静默间隔短。")
+		f.Fields = []sdk.ConfigurationField{field("", value, "default", "")}
+		return f
+	}
 	groups := listField("groups", "群聊配置", "展开群聊，勾选允许使用的工具。新群默认不授权，定时任务沿用本群权限。最多 100 个群，移除群会停用该群的定时任务，保留群记忆。",
 		field("id", "QQ群号", "text", "填写完整群号，每个群只需配置一次。"),
 		field("note", "备注", "text", "仅供管理时识别，不发送给模型。"),
 		profileField(),
+		minutes("quiet_min", "静默查看间隔下限", "15"),
+		minutes("quiet_max", "静默查看间隔上限", "30"),
+		minutes("active_min", "活跃查看间隔下限", "2"),
+		minutes("active_max", "活跃查看间隔上限", "5"),
+		minutes("active_minutes", "发言后活跃时长", "10"),
 		field("persona", "群人格", "textarea", "指定助手的身份、称呼和回复风格。"),
 		field("knowledge", "群背景", "textarea", "补充群内常用信息，聊天和定时任务共用。"),
 		field(webSearchToolName, "网页搜索", "checkbox", "DeepSeek 使用独立 Search。GPT 此项同时授权搜索、打开页面和页内查找。"),
@@ -279,6 +289,9 @@ func (p *assistant) queryRuns(ctx context.Context, c *config, arg runSelector, d
 					status += " (chat failure)"
 				}
 				origin := r.Origin
+				if r.Trigger != "" {
+					origin += "/" + r.Trigger
+				}
 				if r.ScheduleID != "" {
 					origin += "/" + r.ScheduleID
 				}

@@ -32,7 +32,7 @@ func TestResponsesRetryContinuation(t *testing.T) {
 			if calls == 3 {
 				return nil, io.ErrUnexpectedEOF
 			}
-			return jsonResponse(progressEvent + completedEvent), nil
+			return jsonResponse(progressEvent + chatCompletedEvent), nil
 		})
 		configureTest(t, p, func(f *configForm) {
 			f.Models = append(f.Models, relayProfile())
@@ -41,7 +41,7 @@ func TestResponsesRetryContinuation(t *testing.T) {
 		run := webTurn(t, p, 8001)
 		sent := h.messages()
 		if run.Usage.Model != 4 || run.Usage.Tools != 1 || run.ChatFailure != "" || run.Memory != "memory_committed" ||
-			len(sent) != 2 || sent[0][1].Text != "正在查找" || sent[1][1].Text != "最终回答" {
+			len(sent) != 1 || sent[0][1].Text != "最终回答" {
 			t.Fatal(run, sent)
 		}
 	})
@@ -80,7 +80,7 @@ func TestResponsesRetryUnclassifiedGeneration(t *testing.T) {
 			case 2:
 				return jsonResponse(`{"status":"failed","error":{"code":"relay_specific"}}`), nil
 			default:
-				return responseText("恢复成功"), nil
+				return responseText("[SAY]\n恢复成功"), nil
 			}
 		})
 		configureTest(t, p, func(f *configForm) {

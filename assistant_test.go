@@ -211,14 +211,14 @@ func TestToolExchangeAndTextReplayAfterRestart(t *testing.T) {
 					!strings.Contains(string(body), `"tool_call_id":"call-01"`) || !strings.Contains(string(body), "raw-tool-only-data") {
 					t.Errorf("tool exchange missing from continuation: %s", body)
 				}
-				return modelText("first answer"), nil
+				return modelText("[SAY]\nfirst answer"), nil
 			case 3:
 				if !strings.Contains(string(body), "first answer") || !strings.Contains(string(body), "first question") ||
 					!strings.Contains(string(body), "raw-tool-only-data") || !strings.Contains(string(body), "call-01") ||
 					!strings.Contains(string(body), `"role":"tool"`) {
 					t.Errorf("unexpected persisted context: %s", body)
 				}
-				return modelText("follow-up answer"), nil
+				return modelText("[SAY]\nfollow-up answer"), nil
 			}
 		}
 		return nil, fmt.Errorf("unexpected endpoint %s", r.URL.Path)
@@ -336,13 +336,13 @@ func TestThinkingToolHistoryAfterRestart(t *testing.T) {
 		case 2:
 			return toolReply("lookup-2", secondReasoning, "second"), nil
 		case 3:
-			return textReply("first final answer", finalReasoning), nil
+			return textReply("[SAY]\nfirst final answer", finalReasoning), nil
 		case 4:
-			return textReply("direct answer", directReasoning), nil
+			return textReply("[SAY]\ndirect answer", directReasoning), nil
 		case 6:
-			return textReply("plain answer", plainReasoning), nil
+			return textReply("[SAY]\nplain answer", plainReasoning), nil
 		default:
-			return modelText("next answer"), nil
+			return modelText("[SAY]\nnext answer"), nil
 		}
 	}
 	p := pluginForTest(t, h, nil, transport)
@@ -427,7 +427,7 @@ func TestScheduledMessageUsesSharedQueueToolsAndMemory(t *testing.T) {
 			case <-r.Context().Done():
 				return nil, r.Context().Err()
 			}
-			return modelText("normal answer"), nil
+			return modelText("[SAY]\nnormal answer"), nil
 		case 2:
 			for _, value := range []string{"normal answer", "scheduled_task/" + taskID.Load().(string), stamp, prompt, `"name":"web_search"`} {
 				if !strings.Contains(string(body), value) {
@@ -446,7 +446,7 @@ func TestScheduledMessageUsesSharedQueueToolsAndMemory(t *testing.T) {
 					t.Errorf("follow-up missing %q: %s", value, body)
 				}
 			}
-			return modelText("follow-up answer"), nil
+			return modelText("[SAY]\nfollow-up answer"), nil
 		default:
 			return nil, fmt.Errorf("unexpected model call")
 		}
@@ -487,10 +487,16 @@ func TestScheduledMessageUsesSharedQueueToolsAndMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var saved memoryFile
-	if err := json.Unmarshal(b, &saved); err != nil || len(saved.Entries) != 2 {
+	if err := json.Unmarshal(b, &saved); err != nil || len(saved.Entries) != 3 {
 		t.Fatalf("saved memory = %s, %v", b, err)
 	}
-	entry := saved.Entries[1]
+	if saved.Entries[0].Kind != "incoming" || saved.Entries[0].MessageID != "1" || saved.Entries[0].Assistant != "" {
+		t.Fatalf("group message not kept as incoming: %#v", saved.Entries[0])
+	}
+	if saved.Entries[1].Kind != "sent" || saved.Entries[1].Assistant != "normal answer" || saved.Entries[1].MessageID != "1" {
+		t.Fatalf("group reply not kept as sent: %#v", saved.Entries[1])
+	}
+	entry := saved.Entries[2]
 	if entry.Kind != "chat" || entry.ID != id || entry.Assistant != answer {
 		t.Fatalf("scheduled memory entry = %#v", entry)
 	}
@@ -572,6 +578,7 @@ func TestLegacyWeatherConfigLoadsWithoutActiveSchedules(t *testing.T) {
 	}
 	p := pluginForTest(t, h, nil, nil)
 	current, err := p.managementConfig(context.Background(), "")
+	legacy.Groups[0].viewSettings = viewSettings{15, 30, 2, 5, 10}
 	if err != nil || len(current.Schedules) != 0 || current.ModelKey != legacy.Models[0].ModelKey ||
 		!slices.Equal(current.Groups, legacy.Groups) {
 		t.Fatalf("loaded legacy configuration = %#v, %v", current, err)
@@ -677,7 +684,7 @@ func TestLegacyMemoryImportIsIdempotentAndKeepsGroupConfig(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir()}
 	p := pluginForTest(t, h, nil, nil)
 	ctx := context.Background()
-	wantGroup := groupSettings{ID: "103", Persona: "已手工填写的群人格", Tools: "web_search"}
+	wantGroup := groupSettings{viewSettings: viewSettings{15, 30, 2, 5, 10}, ID: "103", Persona: "已手工填写的群人格", Tools: "web_search"}
 	c := configureTest(t, p, func(f *configForm) {
 		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{wantGroup}
@@ -754,6 +761,7 @@ func TestLegacyImportRecoversPendingJournalWithBlankSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	g.viewSettings = viewSettings{15, 30, 2, 5, 10}
 	if got, ok := c.group("103"); !ok || got != *g {
 		t.Fatalf("recovered group = %#v", got)
 	}
@@ -876,7 +884,7 @@ func TestQuotedImageUploadsAndKeepsInputOrder(t *testing.T) {
 		if pre < 0 || pre >= photo || photo >= post || bytes.Contains(b, []byte(`"tools"`)) {
 			t.Errorf("ordered image input missing: %s", b)
 		}
-		return modelText("saw image"), nil
+		return modelText("[SAY]\nsaw image"), nil
 	})
 	configureTest(t, p, func(f *configForm) {
 		f.Models[0].ModelKey = "simulated"
@@ -898,11 +906,11 @@ func TestQuotedImageUploadsAndKeepsInputOrder(t *testing.T) {
 	}
 }
 
-func TestSendTimeoutLeavesMemoryEmpty(t *testing.T) {
+func TestSendTimeoutKeepsOnlyIncoming(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir(), send: func(sdk.Target) (sdk.SendResult, error) {
 		return sdk.SendResult{}, &sdk.Error{Kind: sdk.Timeout}
 	}}
-	p := pluginForTest(t, h, nil, func(*http.Request) (*http.Response, error) { return modelText("possible delivery"), nil })
+	p := pluginForTest(t, h, nil, func(*http.Request) (*http.Response, error) { return modelText("[SAY]\npossible delivery"), nil })
 	configureTest(t, p, func(f *configForm) {
 		f.Models[0].ModelKey = "simulated"
 		f.Groups = []groupSettings{{ID: "103"}}
@@ -911,7 +919,8 @@ func TestSendTimeoutLeavesMemoryEmpty(t *testing.T) {
 	deliverTest(t, p, msg)
 	r := terminalRun(t, p, "103", stableID("chat:group-103:11"))
 	m, _, err := p.readMemory(msg.Ref.Target)
-	if r.Status != "send_unknown" || r.Attempt != 1 || err != nil || len(m.Entries) != 0 {
+	if r.Status != "send_unknown" || r.Attempt != 1 || err != nil || len(m.Entries) != 1 ||
+		m.Entries[0].Kind != "incoming" || m.Entries[0].MessageID != "11" || m.Entries[0].Assistant != "" {
 		t.Fatalf("uncertain delivery was handled as confirmed: %#v, %#v, %v", r, m, err)
 	}
 }

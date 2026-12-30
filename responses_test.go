@@ -97,7 +97,7 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 			if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer ds-test" || strings.Contains(body, "opaque-private") || !strings.Contains(body, "weather-one") || !strings.Contains(body, "first answer") || strings.Contains(body, "https://docs.example/info") {
 				t.Error("cross-profile history", body)
 			}
-			return modelText("second answer"), nil
+			return modelText("[SAY]\nsecond answer"), nil
 		}
 		if r.URL.String() != "https://relay.example/v1/responses" || r.Header.Get("Authorization") != "Bearer relay-secret" {
 			t.Error("incorrect backend")
@@ -121,7 +121,7 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 		if !strings.Contains(body, `"phase":"commentary"`) || !strings.Contains(body, "正在查找") || !strings.Contains(body, "opaque-private") || !strings.Contains(body, `"type":"function_call_output"`) || strings.Count(body, "weather-one") != 2 {
 			t.Error("missing paired continuation", body)
 		}
-		return jsonResponse(`{"status":"completed","output":[{"type":"web_search_call","action":{"type":"search"}},{"type":"web_search_call","action":{"type":"open_page"}},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first answer","annotations":[{"type":"url_citation","end_index":12,"url":"https://docs.example/info"}]}]}],"usage":{"input_tokens":17,"output_tokens":3}}`), nil
+		return jsonResponse(`{"status":"completed","output":[{"type":"web_search_call","action":{"type":"search"}},{"type":"web_search_call","action":{"type":"open_page"}},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"[SAY]\nfirst answer","annotations":[{"type":"url_citation","end_index":12,"url":"https://docs.example/info"}]}]}],"usage":{"input_tokens":17,"output_tokens":3}}`), nil
 	})
 	configureTest(t, p, func(f *configForm) {
 		f.Models[0].ModelKey = "ds-test"
@@ -135,7 +135,7 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 	_, raw, err := p.readMemory(groupMessage(1, "").Ref.Target)
 	sent := h.messages()
 	if err != nil || bytes.Contains(raw, []byte("opaque-private")) || bytes.Contains(raw, []byte("正在查找")) || bytes.Contains(raw, []byte(`"sources"`)) ||
-		bytes.Contains(raw, []byte("https://docs.example/info")) || len(sent) != 2 || sent[0][1].Text != "正在查找" || sent[1][1].Text != "first answer" {
+		bytes.Contains(raw, []byte("https://docs.example/info")) || len(sent) != 1 || sent[0][1].Text != "first answer" {
 		t.Fatal("unexpected reply or metadata leaked", err)
 	}
 	configureTest(t, p, func(f *configForm) { f.Groups[0].Profile = "" })
@@ -169,7 +169,7 @@ func TestResponsesMediaAndHistory(t *testing.T) {
 		if imagePresent != (n != 3) || docPresent != (n == 1) {
 			t.Errorf("media request %d %s", n, body)
 		}
-		return responseText("done"), nil
+		return responseText("[SAY]\ndone"), nil
 	})
 	configureTest(t, p, func(f *configForm) {
 		f.Models = append(f.Models, relayProfile())
@@ -393,7 +393,7 @@ func TestResponsesRoundTripGroupMemory(t *testing.T) {
 			}) {
 				t.Errorf("wrong call pairs %v", pairs)
 			}
-			return responseText("visible-GPT-answer"), nil
+			return responseText("[SAY]\nvisible-GPT-answer"), nil
 		case 2:
 			if r.URL.Path != "/chat/completions" {
 				t.Error(r.URL.Path)
@@ -403,7 +403,7 @@ func TestResponsesRoundTripGroupMemory(t *testing.T) {
 					t.Errorf("missing %q after switching back: %s", want, body)
 				}
 			}
-			return modelText("back"), nil
+			return modelText("[SAY]\nback"), nil
 		}
 		return nil, fmt.Errorf("unexpected request")
 	})
@@ -432,7 +432,7 @@ func TestResponsesRoundTripGroupMemory(t *testing.T) {
 		}
 	}
 	got, _, err := p.readMemory(target)
-	if err != nil || got.Version != 1 || got.Summary != m.Summary || len(got.Entries) != 4 || got.Entries[0].ID != e.ID || requests.Load() != 2 {
+	if err != nil || got.Version != 2 || got.Summary != m.Summary || len(got.Entries) != 6 || got.Entries[0].ID != e.ID || requests.Load() != 2 {
 		t.Fatal(got, err)
 	}
 }
@@ -456,7 +456,7 @@ func TestResponsesSummaryUsesVisibleHistory(t *testing.T) {
 			if strings.Contains(body, "old-answer") || !strings.Contains(body, "shared-compressed") || !strings.Contains(body, "recent-answer") || !strings.Contains(body, `"tools"`) {
 				t.Error(body)
 			}
-			return responseText("latest-answer"), nil
+			return responseText("[SAY]\nlatest-answer"), nil
 		}
 		return nil, fmt.Errorf("unexpected request")
 	})
@@ -477,7 +477,7 @@ func TestResponsesSummaryUsesVisibleHistory(t *testing.T) {
 		t.Fatal(r)
 	}
 	got, _, err := p.readMemory(target)
-	if err != nil || got.Summary != "shared-compressed" || len(got.Entries) != 2 || got.Entries[0].ID != m.Entries[1].ID || got.Entries[1].Assistant != "latest-answer" {
+	if err != nil || got.Summary != "shared-compressed" || len(got.Entries) != 3 || got.Entries[0].ID != m.Entries[1].ID || got.Entries[2].Assistant != "latest-answer" {
 		t.Fatal(got, err)
 	}
 }

@@ -67,14 +67,14 @@ func TestResponsesImageGenerationChat(t *testing.T) {
 				"result": result, "output_format": "png",
 			}
 		}
-		output := []any{imageItem("ig_pure", pureB64)}
+		output := []any{imageItem("ig_pure", pureB64), map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "[SAY]"}}}}
 		switch n {
 		case 1:
 		case 2:
 			output = []any{
 				map[string]any{
 					"type": "message", "role": "assistant", "status": "completed",
-					"content": []any{map[string]any{"type": "output_text", "text": mixedText}},
+					"content": []any{map[string]any{"type": "output_text", "text": "[SAY]\n" + mixedText}},
 				},
 				imageItem("ig_first", firstB64),
 				imageItem("ig_second", secondB64),
@@ -129,8 +129,8 @@ func TestResponsesImageGenerationChat(t *testing.T) {
 	}
 
 	memory, raw, err := p.readMemory(pureMsg.Ref.Target)
-	if err != nil || len(memory.Entries) != 2 || memory.Entries[0].Assistant != "[已发送图片]" ||
-		memory.Entries[1].Assistant != mixedText+"\n[已发送图片]\n[已发送图片]" {
+	if err != nil || len(memory.Entries) != 4 || memory.Entries[1].Assistant != "[已发送图片]" ||
+		memory.Entries[3].Assistant != mixedText+"\n[已发送图片]\n[已发送图片]" {
 		t.Fatalf("unexpected image memory: %+v, %v", memory, err)
 	}
 	for _, entry := range memory.Entries {
@@ -201,7 +201,7 @@ func TestResponsesImageGenerationPermissionAndProtocol(t *testing.T) {
 		t.Fatalf("unauthorized image was delivered: %+v", sent)
 	}
 	memory, raw, err := p.readMemory(msg.Ref.Target)
-	if err != nil || len(memory.Entries) != 0 || bytes.Contains(raw, []byte(deniedB64)) || bytes.Contains(raw, []byte("ig_denied")) {
+	if err != nil || len(memory.Entries) != 1 || memory.Entries[0].Kind != "incoming" || bytes.Contains(raw, []byte(deniedB64)) || bytes.Contains(raw, []byte("ig_denied")) {
 		t.Fatalf("unauthorized image entered memory: %+v, %v", memory, err)
 	}
 
@@ -262,7 +262,7 @@ func TestResponsesEditQuotedImageWithToolContinuation(t *testing.T) {
 		if !bytes.Contains(body, []byte(item)) || !bytes.Contains(body, []byte(`"type":"function_call_output"`)) {
 			t.Error("missing original image item or tool continuation")
 		}
-		return responseText("[RENDER]\n改好了"), nil
+		return responseText("[SAY]\n[RENDER]\n改好了"), nil
 	})
 	configureTest(t, p, func(f *configForm) {
 		f.Models = append(f.Models, relayProfile())

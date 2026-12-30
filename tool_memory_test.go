@@ -295,28 +295,28 @@ func TestExpiredToolReplayBeforeBudgetAndAfterRestart(t *testing.T) {
 		}
 		msg := req.Messages
 		body, _ := json.Marshal(msg)
-		if len(msg) != 6 || msg[2].Reasoning == nil || *msg[2].Reasoning != "retained reasoning" ||
+		if len(msg) != 5+int(models.Load()) || msg[2].Reasoning == nil || *msg[2].Reasoning != "retained reasoning" ||
 			len(msg[2].Calls) != 1 || msg[2].Calls[0].ID != msg[3].CallID || msg[3].Role != "tool" || msg[3].Content != expiredToolResult ||
 			msg[4].Reasoning == nil || *msg[4].Reasoning != "final reasoning" || msg[4].Content != "answer" ||
 			bytes.Contains(body, []byte("payload")) || bytes.Contains(body, []byte(entry.LegacySources)) {
 			t.Errorf("bad replay: %s", body)
 		}
-		return modelText("follow up"), nil
+		return modelText("[SAY]\nfollow up"), nil
 	}
 	p = pluginForTest(t, h, clock, tr)
 	if r := webTurn(t, p, 1); r.Status != "send_unknown" {
 		t.Fatalf("first: %+v", r)
 	}
 	after, _ := os.ReadFile(p.memoryPath(target))
-	if !bytes.Equal(before, after) {
-		t.Fatal("unconfirmed send wrote history")
+	if bytes.Equal(before, after) || bytes.Contains(after, []byte("follow up")) || !bytes.Contains(after, []byte("incoming")) {
+		t.Fatal("unconfirmed send must keep only incoming")
 	}
 	if r := webTurn(t, p, 2); r.Memory != "memory_committed" || models.Load() != 2 {
 		t.Fatalf("second: %+v", r)
 	}
 	saved, after, err := p.readMemory(target)
 	backup, _ := os.ReadFile(p.memoryPath(target) + ".bak")
-	if err != nil || len(saved.Entries) != 2 || saved.Entries[0].LegacySources != entry.LegacySources || !bytes.Equal(backup, before) || bytes.Contains(after, []byte("payload")) {
+	if err != nil || len(saved.Entries) != 4 || saved.Entries[0].LegacySources != entry.LegacySources || !bytes.Contains(backup, []byte("incoming")) || bytes.Contains(after, []byte("payload")) {
 		t.Fatal("bad commit or backup")
 	}
 	t.Logf("tool content bytes before %d, after %d", len(raw), len(expiredToolResult))
@@ -340,7 +340,7 @@ func TestToolMemoryZeroKeepsLiveResult(t *testing.T) {
 		if !strings.Contains(fmt.Sprint(req.Messages[len(req.Messages)-1].Content), "live-only") {
 			t.Error("lost current result")
 		}
-		return modelText("visible"), nil
+		return modelText("[SAY]\nvisible"), nil
 	})
 	configureTest(t, p, func(f *configForm) {
 		f.Models[0].ModelKey = "simulated"
@@ -351,7 +351,7 @@ func TestToolMemoryZeroKeepsLiveResult(t *testing.T) {
 		t.Fatalf("turn: %+v", r)
 	}
 	m, _, err := p.readMemory(groupMessage(1, "").Ref.Target)
-	if err != nil || len(m.Entries) != 1 || m.Entries[0].Reasoning.Steps[0].Results[0] != expiredToolResult || m.Entries[0].Assistant != "visible" {
+	if err != nil || len(m.Entries) != 2 || m.Entries[1].Reasoning.Steps[0].Results[0] != expiredToolResult || m.Entries[1].Assistant != "visible" {
 		t.Fatal("zero retention saved raw result or lost answer")
 	}
 }

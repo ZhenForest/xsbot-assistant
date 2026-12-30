@@ -154,7 +154,13 @@ func (p *assistant) commitSend(t *task, index int, result sdk.SendResult, memory
 		item.MessageID, item.Confirmed = id, result.ConfirmedAt.UTC()
 		if index+1 < len(t.run.Deliveries) {
 			t.run.Status = "running"
-			return p.putRun(t.run)
+			if err := p.putRun(t.run); err != nil {
+				return err
+			}
+			if t.run.Decision == "say" && memory != nil && p.checkTask(context.Background(), t) == nil {
+				return memory(item.Confirmed)
+			}
+			return nil
 		}
 	}
 	t.run.Status, t.run.Reason, t.run.Ended = "sent", "", p.now().UTC()

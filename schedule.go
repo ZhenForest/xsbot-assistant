@@ -120,6 +120,7 @@ func (p *assistant) scheduler() {
 	timers := map[string]time.Time{}
 	for {
 		p.tick(timers)
+		p.tickViews()
 		select {
 		case <-p.ctx.Done():
 			return
@@ -263,8 +264,8 @@ func (p *assistant) admitSchedule(s schedule, r runRecord) {
 		return
 	}
 	target, _ := groupTarget(s.Group)
-	m := sdk.Message{Ref: sdk.MessageRef{Target: target}, MessageTime: sdk.Optional[time.Time]{State: sdk.Present, Value: r.Slot}, WasAtBot: true, Segments: []sdk.Segment{{Kind: sdk.Text, Text: s.Prompt}}}
-	if result := p.deliver(m, &s, &r); !result.Accepted {
+	m := sdk.Message{Ref: sdk.MessageRef{Target: target}, MessageTime: sdk.Optional[time.Time]{State: sdk.Present, Value: r.Slot}, Segments: []sdk.Segment{{Kind: sdk.Text, Text: s.Prompt}}}
+	if result := p.queueSchedule(m, s, r); !result.Accepted {
 		r.Reason, r.Ended = result.Reason, p.now().UTC()
 		r.deferRetry(p.now())
 		if err := p.putRun(r); err != nil {

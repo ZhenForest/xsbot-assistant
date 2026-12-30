@@ -269,7 +269,12 @@ func (p *assistant) responsesInput(t *task, c conversation) responseInput {
 			in.text("assistant", e.noticeText())
 			continue
 		}
-		in.items = append(in.items, responseUserMessage{"user", p.responsesContent(t, e.User, false)})
+		if len(e.User) != 0 {
+			in.items = append(in.items, responseUserMessage{"user", p.responsesContent(t, e.User, false)})
+		}
+		if e.Kind == "incoming" {
+			continue
+		}
 		if e.Reasoning != nil && len(c.tools) > 0 && len(c.current) > 0 {
 			for _, step := range e.Reasoning.Steps {
 				for i := range step.Calls {
@@ -289,6 +294,9 @@ func (p *assistant) responsesInput(t *task, c conversation) responseInput {
 	in.boundMedia(len(c.current) > 0)
 	if len(c.current) > 0 && c.outline != "" {
 		in.text("user", c.outline)
+	}
+	if c.tail != "" {
+		in.text("user", c.tail)
 	}
 	return in
 }

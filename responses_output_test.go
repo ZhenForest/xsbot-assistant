@@ -20,7 +20,9 @@ const progressEvent = `data: {"type":"response.output_item.done","output_index":
 const completedBody = `{"status":"completed","output":[` + progressItem + "," + finalItem + "]}"
 const completedEvent = `data: {"type":"response.completed","response":` + completedBody + "}\n\n"
 
-func TestResponsesStreamProgressBeforeFinal(t *testing.T) {
+var chatCompletedEvent = strings.ReplaceAll(completedEvent, "最终回答", "[SAY]\\n最终回答")
+
+func TestResponsesStreamSuppressesChatProgress(t *testing.T) {
 	reader, writer := io.Pipe()
 	defer writer.Close()
 	h := &fakeHost{dir: t.TempDir()}
@@ -37,21 +39,23 @@ func TestResponsesStreamProgressBeforeFinal(t *testing.T) {
 	if _, err := io.WriteString(writer, progressEvent); err != nil {
 		t.Fatal(err)
 	}
-	until(t, func() bool { return len(h.messages()) == 1 })
-	if m, _, err := p.readMemory(msg.Ref.Target); err != nil || len(m.Entries) != 0 {
+	if len(h.messages()) != 0 {
+		t.Fatal("chat progress leaked")
+	}
+	if m, _, err := p.readMemory(msg.Ref.Target); err != nil || len(m.Entries) != 1 || m.Entries[0].Kind != "incoming" {
 		t.Fatal("progress committed", err)
 	}
-	if _, err := io.WriteString(writer, progressEvent+completedEvent); err != nil {
+	if _, err := io.WriteString(writer, progressEvent+chatCompletedEvent); err != nil {
 		t.Fatal(err)
 	}
 	run := terminalRun(t, p, "103", stableID("chat:group-103:242"))
 	sent := h.messages()
-	if run.Status != "sent" || run.Attempt != 1 || run.MessageID != "2" || len(sent) != 2 ||
-		len(sent[0]) != 2 || sent[0][0].Ref.ID != 242 || sent[0][1].Text != "正在查找" || sent[1][1].Text != "最终回答" {
+	if run.Status != "sent" || run.Attempt != 1 || run.MessageID != "1" || len(sent) != 1 ||
+		len(sent[0]) != 2 || sent[0][0].Ref.ID != 242 || sent[0][1].Text != "最终回答" {
 		t.Fatal("progress or final delivery", run, sent)
 	}
 	m, raw, err := p.readMemory(msg.Ref.Target)
-	if err != nil || len(m.Entries) != 1 || m.Entries[0].Assistant != "最终回答" || bytes.Contains(raw, []byte("正在查找")) {
+	if err != nil || len(m.Entries) != 2 || m.Entries[1].Assistant != "最终回答" || bytes.Contains(raw, []byte("正在查找")) {
 		t.Fatal("progress persisted", err)
 	}
 }

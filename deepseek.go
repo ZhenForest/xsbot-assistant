@@ -84,7 +84,12 @@ func (p *assistant) deepSeekMessages(t *task, c conversation) []deepSeekMessage 
 			messages = append(messages, deepSeekMessage{Role: "assistant", Content: e.noticeText()})
 			continue
 		}
-		messages = append(messages, deepSeekMessage{Role: "user", Content: p.deepSeekContent(t, e.User, false)})
+		if len(e.User) != 0 {
+			messages = append(messages, deepSeekMessage{Role: "user", Content: p.deepSeekContent(t, e.User, false)})
+		}
+		if e.Kind == "incoming" {
+			continue
+		}
 		answer := deepSeekMessage{Role: "assistant", Content: e.Assistant}
 		trace := e.Reasoning
 		if trace != nil && len(allowed) > 0 && len(c.current) > 0 {
@@ -129,6 +134,9 @@ func (p *assistant) deepSeekMessages(t *task, c conversation) []deepSeekMessage 
 		if c.outline != "" {
 			messages = append(messages, deepSeekMessage{Role: "user", Content: c.outline})
 		}
+	}
+	if c.tail != "" {
+		messages = append(messages, deepSeekMessage{Role: "user", Content: c.tail})
 	}
 	return messages
 }
@@ -212,6 +220,7 @@ func (p *assistant) completeDeepSeek(ctx context.Context, t *task, msgs []deepSe
 			Output int64 `json:"completion_tokens"`
 		} `json:"usage"`
 	}
+	p.beginDecision(t, callLimit)
 	t.run.Usage.Model++
 	if err := p.postJSON(ctx, c.ModelURL+"/chat/completions", c.ModelKey, req, &res, 2<<20); err != nil {
 		return reply, err

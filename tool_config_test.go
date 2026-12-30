@@ -92,6 +92,9 @@ func TestGroupToolCheckboxes(t *testing.T) {
 	if err := save(rev, values); err != nil {
 		t.Fatal(err)
 	}
+	for i := range legacy.Groups {
+		legacy.Groups[i].viewSettings = viewSettings{15, 30, 2, 5, 10}
+	}
 	before := legacy.Groups[0]
 	before.AllowRender = true
 	before.Tools = "code_interpreter,get_weather,image_generation,long_term_memory,manage_schedule,web_search"
@@ -160,7 +163,7 @@ func TestToolCheckboxCombinations(t *testing.T) {
 				enabled = append(enabled, name)
 			}
 		}
-		want := groupSettings{ID: "103", Tools: strings.Join(enabled, ",")}
+		want := groupSettings{viewSettings: viewSettings{15, 30, 2, 5, 10}, ID: "103", Tools: strings.Join(enabled, ",")}
 		form := configForm{serviceSettings: defaultConfig().serviceSettings, Schedules: []scheduleForm{}}
 		form.Groups = []groupSettings{want}
 		b, err := json.Marshal(form)

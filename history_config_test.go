@@ -97,7 +97,7 @@ func TestChatUsesConfiguredHistoryAndSummaryBudgets(t *testing.T) {
 				!strings.Contains(messages, "thinking to keep") {
 				t.Errorf("unexpected chat request: max_tokens=%d, history or summary incorrect", body.MaxTokens)
 			}
-			return modelText("done"), nil
+			return modelText("[SAY]\ndone"), nil
 		default:
 			return nil, fmt.Errorf("unexpected extra model request")
 		}
@@ -128,7 +128,7 @@ func TestChatUsesConfiguredHistoryAndSummaryBudgets(t *testing.T) {
 		t.Fatalf("unexpected chat result: %#v, model requests=%d", r, requests.Load())
 	}
 	saved, _, err := p.readMemory(message.Ref.Target)
-	if err != nil || len(saved.Entries) != 101 || saved.Entries[0].ID != stableID("history-0900") || saved.Summary != summary {
+	if err != nil || len(saved.Entries) != 102 || saved.Entries[0].ID != stableID("history-0900") || saved.Summary != summary {
 		t.Fatalf("unexpected stored history: entries=%d, summary bytes=%d, err=%v", len(saved.Entries), len(saved.Summary), err)
 	}
 }

@@ -150,6 +150,9 @@ type deliveryRecord struct {
 }
 
 type runRecord struct {
+	Trigger        string            `json:"trigger,omitempty"`
+	Decision       string            `json:"decision,omitempty"`
+	QuoteID        string            `json:"quote_id,omitempty"`
 	Profile        string            `json:"profile,omitempty"`
 	PlanProfile    string            `json:"plan_profile,omitempty"`
 	PreviousUsage  []usage           `json:"prior_attempt_usage,omitempty"`
@@ -247,7 +250,7 @@ func (p *assistant) readLedger(group string) (ledger, error) {
 
 func validRunStatus(status string) bool {
 	switch status {
-	case "claimed", "running", "sending", "retry_wait", "send_unavailable", "sent", "send_unknown",
+	case "silent", "claimed", "running", "sending", "retry_wait", "send_unavailable", "sent", "send_unknown",
 		"skipped", "failed", "canceled", "interrupted":
 		return true
 	default:
@@ -397,6 +400,11 @@ func (p *assistant) recoverLedger(group string, c *config) error {
 			target, _ := groupTarget(r.Group)
 			if m, _, err := p.readMemory(target); err == nil && m.contains(r.ID) {
 				r.Memory = "memory_committed"
+				if r.Decision == "pass" {
+					r.Status = "silent"
+				}
+			} else if r.Decision == "pass" {
+				r.Status, r.Reason = "interrupted", "process_restarted"
 			}
 		default:
 			r.Status, r.Reason = "interrupted", "process_restarted"

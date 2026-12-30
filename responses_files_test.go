@@ -73,7 +73,7 @@ func TestResponsesCodeInterpreterContinuation(t *testing.T) {
 		if !bytes.Contains(raw, []byte(codeItem)) || !bytes.Contains(raw, []byte(`"type":"function_call_output"`)) || gets.Load() != 0 {
 			t.Error("lost original call or downloaded intermediate artifact")
 		}
-		final := artifactMessage("已整理\n[下载](sandbox:/mnt/data/table.csv)", "cfile_2", "cfile_2", "cfile_1")
+		final := artifactMessage("[SAY]\n已整理\n[下载](sandbox:/mnt/data/table.csv)", "cfile_2", "cfile_2", "cfile_1")
 		return jsonResponse("data: " + `{"type":"response.output_item.done","output_index":0,"item":` + final + "}\n\ndata: " + `{"type":"response.completed","response":{"status":"completed","output":[` + final + "]}}\n\n"), nil
 	})
 	configureTest(t, p, func(f *configForm) {
@@ -97,7 +97,7 @@ func TestResponsesCodeInterpreterContinuation(t *testing.T) {
 		}
 	}
 	m, raw, err := p.readMemory(msg.Ref.Target)
-	if err != nil || len(m.Entries) != 1 || m.Entries[0].Assistant != "已整理\n[已发送文件：表格.csv]\n[已发送文件：表格.csv]" {
+	if err != nil || len(m.Entries) != 2 || m.Entries[1].Assistant != "已整理\n[已发送文件：表格.csv]\n[已发送文件：表格.csv]" {
 		t.Fatal(m, err)
 	}
 	ledger, err := os.ReadFile(p.ledgerPath("103"))

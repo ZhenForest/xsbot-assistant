@@ -38,6 +38,7 @@ func defaultToolMemory() toolMemorySettings {
 }
 
 type groupSettings struct {
+	viewSettings
 	Profile          string `json:"profile,omitempty"`
 	ID               string `json:"id"`
 	Note             string `json:"note"`
@@ -166,6 +167,7 @@ func (g groupForm) toolFields() map[string]*bool {
 func (f configForm) MarshalJSON() ([]byte, error) {
 	form := managementForm{formFields: formFields(f), Groups: make([]groupForm, len(f.Groups))}
 	for i, group := range f.Groups {
+		group.viewSettings = group.viewSettings.defaults()
 		row := groupForm{
 			groupSettings: group, Schedule: new(bool), LongTermMemory: new(bool),
 			Search: new(bool), Fetch: new(bool), Weather: new(bool), Images: new(bool), Code: new(bool),
@@ -194,6 +196,7 @@ func (f *configForm) UnmarshalJSON(data []byte) error {
 	form.formFields.Groups = make([]groupSettings, len(form.Groups))
 	for i, row := range form.Groups {
 		group := row.groupSettings
+		group.viewSettings = group.viewSettings.defaults()
 		fields := row.toolFields()
 		var enabled []string
 		for name, flag := range fields {
@@ -259,6 +262,7 @@ func decodeStoredConfig(data []byte) (config, error) {
 		c.Models = []modelProfile{m}
 	}
 	for i, g := range c.Groups {
+		c.Groups[i].viewSettings = g.viewSettings.defaults()
 		names := tokens(g.Tools)
 		kept := slices.DeleteFunc(names, func(n string) bool { return n == "deepseek_web_search" || n == "deepseek_read_url" })
 		if len(kept) != len(names) {
@@ -430,6 +434,9 @@ func (p *assistant) validateConfig(c *config) error {
 	}
 	groups, schedules := map[string]bool{}, map[string]bool{}
 	for i, g := range c.Groups {
+		if !g.viewSettings.defaults().valid() {
+			return fmt.Errorf("群聊配置第 %d 项，查看间隔和活跃时长须为正分钟数，下限不得超过上限", i+1)
+		}
 		if _, err := groupTarget(g.ID); err != nil {
 			return fmt.Errorf("群聊配置第 %d 项，%w", i+1, err)
 		}

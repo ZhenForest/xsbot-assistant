@@ -71,9 +71,9 @@ func TestLongTermMemoryOutlineAfterCurrentMessage(t *testing.T) {
 					return memoryModelCalls(gpt, memoryToolCall("lookup", `{"action":"read","section":2}`)), nil
 				}
 				if gpt {
-					return responseText("收到"), nil
+					return responseText("[SAY]\n收到"), nil
 				}
-				return modelText("收到"), nil
+				return modelText("[SAY]\n收到"), nil
 			}
 			p := pluginForTest(t, h, nil, tr)
 			configureMemoryChat(t, p, gpt)
@@ -109,8 +109,9 @@ func TestLongTermMemoryOutlineAfterCurrentMessage(t *testing.T) {
 			second := turn(2, "2 周末")
 			third := turn(3, "2 周末")
 			if !bytes.Contains(packet(second), []byte("隐含正文")) || len(third) != len(second)+2 ||
-				!reflect.DeepEqual(second[:len(second)-1], third[:len(second)-1]) {
-				t.Fatal("history changed before the previous outline")
+				!reflect.DeepEqual(second[:len(second)-2], third[:len(second)-2]) ||
+				!bytes.Contains(third[len(second)-2], []byte("[消息 3]")) || bytes.Contains(third[len(second)-2], []byte("本次找你的消息")) {
+				t.Fatal("prior history changed or the previous request was not numbered")
 			}
 			saveLongTermTest(t, p, original+"已改")
 			body := turn(4, "2 周末")
@@ -127,7 +128,7 @@ func TestLongTermMemoryOutlineAfterCurrentMessage(t *testing.T) {
 			turn(7, "1 新目录")
 			m := readChatMemoryTest(t, p, "103")
 			b, _ := json.Marshal(m)
-			if len(m.Entries) != 7 || bytes.Contains(b, []byte("本群长期记忆目录")) || bytes.Contains(b, []byte("隐含正文")) {
+			if len(m.Entries) != 14 || bytes.Contains(b, []byte("本群长期记忆目录")) || bytes.Contains(b, []byte("隐含正文")) {
 				t.Fatal("unexpected stored history")
 			}
 		})
@@ -158,9 +159,9 @@ func TestLocalToolCallLimit(t *testing.T) {
 					return memoryModelCalls(tc.gpt, calls...), nil
 				}
 				if tc.gpt {
-					return responseText("完成"), nil
+					return responseText("[SAY]\n完成"), nil
 				}
-				return modelText("完成"), nil
+				return modelText("[SAY]\n完成"), nil
 			})
 			configureMemoryChat(t, p, tc.gpt)
 			saveLongTermTest(t, p, "# 章节\n正文")
@@ -178,7 +179,7 @@ func TestLocalToolCallLimit(t *testing.T) {
 				t.Fatal(run)
 			}
 			m := readChatMemoryTest(t, p, "103")
-			if len(m.Entries) != 1 || m.Entries[0].Reasoning == nil || len(m.Entries[0].Reasoning.Steps) != len(tc.batches) {
+			if len(m.Entries) != 2 || m.Entries[1].Reasoning == nil || len(m.Entries[1].Reasoning.Steps) != len(tc.batches) {
 				t.Fatal("incomplete tool history")
 			}
 		})
@@ -202,9 +203,9 @@ func TestLongTermMemorySameTurnAndModelSwitch(t *testing.T) {
 					return memoryModelCalls(gpt, calls...), nil
 				}
 				if strings.HasSuffix(r.URL.Path, "/responses") {
-					return responseText("好"), nil
+					return responseText("[SAY]\n好"), nil
 				}
-				return jsonResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","reasoning_content":"private-thought","content":"好"}}]}`), nil
+				return jsonResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","reasoning_content":"private-thought","content":"[SAY]\n好"}}]}`), nil
 			})
 			configureMemoryChat(t, p, gpt)
 			saveLongTermTest(t, p, "# 章节\n旧正文\n独有资料")
@@ -215,7 +216,7 @@ func TestLongTermMemorySameTurnAndModelSwitch(t *testing.T) {
 				t.Fatal("continuation rewrote reads")
 			}
 			m := readChatMemoryTest(t, p, "103")
-			step := m.Entries[0].Reasoning.Steps[0]
+			step := m.Entries[1].Reasoning.Steps[0]
 			if !reflect.DeepEqual(step.Calls, calls) || step.Results[0] != expiredToolResult || !strings.Contains(step.Results[1], "已保存") || !strings.Contains(step.Results[2], "新正文") {
 				t.Fatal(step)
 			}
@@ -267,12 +268,12 @@ func TestLongTermMemoryResponsesRetryAndUnknownSend(t *testing.T) {
 				if !bytes.Equal(continuation, data) || !bytes.Contains(data, []byte("已保存")) {
 					t.Error("changed retry")
 				}
-				return responseText("已保存"), nil
+				return responseText("[SAY]\n已保存"), nil
 			}
 		})
 		configureMemoryChat(t, p, true)
 		run := webTurn(t, p, 50)
-		if run.Usage.Model != 3 || run.Usage.Tools != 1 || run.Status != "send_unknown" || len(readChatMemoryTest(t, p, "103").Entries) != 0 || readLongTermTest(t, p, "103").Content != "# 活动\n周五" {
+		if run.Usage.Model != 3 || run.Usage.Tools != 1 || run.Status != "send_unknown" || len(readChatMemoryTest(t, p, "103").Entries) != 1 || readLongTermTest(t, p, "103").Content != "# 活动\n周五" {
 			t.Fatal(run)
 		}
 	})
@@ -283,7 +284,10 @@ func TestLongTermMemoryCompressionAndBudget(t *testing.T) {
 	p := pluginForTest(t, &fakeHost{dir: t.TempDir()}, nil, func(r *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(r.Body)
 		requests = append(requests, string(body))
-		return modelText("回答"), nil
+		if strings.Contains(string(body), "请总结以上") {
+			return modelText("摘要"), nil
+		}
+		return modelText("[SAY]\n回答"), nil
 	})
 	configureMemoryChat(t, p, false)
 	saveLongTermTest(t, p, "# 标题\n不要注入")
@@ -328,7 +332,7 @@ func TestLongTermMemoryUnreadableBeforeBudget(t *testing.T) {
 	p := pluginForTest(t, &fakeHost{dir: t.TempDir()}, nil, func(r *http.Request) (*http.Response, error) {
 		data, _ := io.ReadAll(r.Body)
 		request = string(data)
-		return modelText("普通回答"), nil
+		return modelText("[SAY]\n普通回答"), nil
 	})
 	configureMemoryChat(t, p, false)
 	configureTest(t, p, func(f *configForm) { f.InputBudget = 4096; f.ToolMemory = toolMemorySettings{} })
@@ -360,7 +364,7 @@ func TestLongTermMemoryMixedHistory(t *testing.T) {
 	p := pluginForTest(t, h, nil, func(r *http.Request) (*http.Response, error) {
 		count++
 		if count%2 == 0 {
-			return responseText("完成"), nil
+			return responseText("[SAY]\n完成"), nil
 		}
 		calls := []toolCall{memoryToolCall("read", `{"action":"read"}`)}
 		if count != 5 {
@@ -388,7 +392,7 @@ func TestLongTermMemoryMixedHistory(t *testing.T) {
 		t.Fatal(run)
 	}
 	entries := readChatMemoryTest(t, p, "103").Entries
-	if len(entries) != 3 || entries[0].Reasoning == nil || len(entries[0].Reasoning.Steps[0].Calls) != 2 || entries[1].Reasoning != nil || entries[2].Reasoning != nil || !released.Load() {
+	if len(entries) != 6 || entries[1].Reasoning == nil || len(entries[1].Reasoning.Steps[0].Calls) != 2 || entries[3].Reasoning != nil || entries[5].Reasoning != nil || !released.Load() {
 		t.Fatal(entries)
 	}
 }

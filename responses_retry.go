@@ -26,6 +26,7 @@ func (p *assistant) requestResponses(ctx context.Context, t *task, data []byte, 
 		if err := p.checkTask(ctx, t); err != nil {
 			return responseReply{}, err
 		}
+		p.beginDecision(t, callLimit)
 		t.run.Usage.Model++
 		var reply responseReply
 		res, err := postRequest(ctx, p.client, t.config.ModelURL+"/responses", t.config.ModelKey, "application/json", bytes.NewReader(data))
