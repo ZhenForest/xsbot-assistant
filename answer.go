@@ -3,12 +3,38 @@ package main
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
 const answerTextLimit = 64 << 10
+
+var mentionMarker = regexp.MustCompile(`\[AT ([1-9][0-9]{0,18})\]`)
+
+// Interpret only explicit markers in final answer text. Leave ordinary @ names,
+// malformed markers and numbers outside the SDK's int64 range untouched.
+func mentionParts(text string) []sdk.OutSegment {
+	var parts []sdk.OutSegment
+	start := 0
+	for _, match := range mentionMarker.FindAllStringSubmatchIndex(text, -1) {
+		id, err := strconv.ParseInt(text[match[2]:match[3]], 10, 64)
+		if err != nil {
+			continue
+		}
+		if start < match[0] {
+			parts = append(parts, sdk.OutSegment{Kind: sdk.Text, Text: text[start:match[0]]})
+		}
+		parts = append(parts, sdk.OutSegment{Kind: sdk.Mention, UserID: id})
+		start = match[1]
+	}
+	if start < len(text) {
+		parts = append(parts, sdk.OutSegment{Kind: sdk.Text, Text: text[start:]})
+	}
+	return parts
+}
 
 // Files are resolved by the provider before delivery. Never interpret a model
 // string as a path, URL or file identifier here.
@@ -59,6 +85,10 @@ func (r *pendingReply) setAnswer(content answerContent) error {
 	// when the first text follows an image from a previous tool step.
 	out := body[:0]
 	for _, part := range body {
+		if part.plain {
+			// A refusal remains inert even after a scheduled retry.
+			part.Text = mentionMarker.ReplaceAllString(part.Text, "@$1")
+		}
 		if part.Image == nil && (len(body) > 1 || part.plain) {
 			if first, rest, _ := strings.Cut(part.Text, "\n"); strings.TrimSpace(first) == renderMarker {
 				part.Text = strings.TrimSpace(rest)
@@ -101,9 +131,9 @@ func (p *assistant) answerParts(ctx context.Context, t *task, g groupSettings, r
 		if block.Image != nil {
 			parts = append(parts, sdk.OutSegment{Kind: sdk.Image, Image: &sdk.ImageSource{Bytes: block.Image}})
 		} else if n == 1 && t.run.confirmedCount() == 0 {
-			parts = append(parts, p.answerPart(ctx, t, g, block.Text))
+			parts = append(parts, p.answerTextParts(ctx, t, g, block.Text)...)
 		} else {
-			parts = append(parts, sdk.OutSegment{Kind: sdk.Text, Text: block.Text})
+			parts = append(parts, mentionParts(block.Text)...)
 		}
 	}
 	if len(parts) != 0 {

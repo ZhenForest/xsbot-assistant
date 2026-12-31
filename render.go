@@ -44,25 +44,36 @@ func renderRequest(body string) (sdk.RenderRequest, error) {
 	return sdk.RenderRequest{HTML: strings.Replace(renderPage, "__BODY_JSON__", string(data), 1), Assets: assets, Width: 540, Scale: 2}, nil
 }
 
-// Only transform the outbound segment. The original answer, including the
-// marker, stays in the pending reply and in the confirmed conversation.
-func (p *assistant) answerPart(ctx context.Context, t *task, g groupSettings, answer string) sdk.OutSegment {
+// Keep the original markers in history and transform only the outgoing message.
+func (p *assistant) answerTextParts(ctx context.Context, t *task, g groupSettings, answer string) []sdk.OutSegment {
 	first, body, _ := strings.Cut(answer, "\n")
 	if strings.TrimSpace(first) != renderMarker {
-		return sdk.OutSegment{Kind: sdk.Text, Text: answer}
+		return mentionParts(answer)
 	}
 	if strings.TrimSpace(body) == "" {
-		return sdk.OutSegment{Kind: sdk.Text, Text: "渲染失败"}
+		return []sdk.OutSegment{{Kind: sdk.Text, Text: "渲染失败"}}
 	}
 	if !g.AllowRender || ctx.Err() != nil {
-		return sdk.OutSegment{Kind: sdk.Text, Text: body}
+		return mentionParts(body)
 	}
-	req, err := renderRequest(body)
+	// A bitmap cannot notify anyone. Keep names in place in the Markdown
+	// and send the native mentions immediately before the image.
+	var markdown strings.Builder
+	var mentions []sdk.OutSegment
+	for _, part := range mentionParts(body) {
+		if part.Kind == sdk.Mention {
+			mentions = append(mentions, part)
+			markdown.WriteString("@" + decimal(part.UserID))
+		} else {
+			markdown.WriteString(part.Text)
+		}
+	}
+	req, err := renderRequest(markdown.String())
 	if err == nil {
 		var data []byte
 		data, err = p.host.RenderHTML(ctx, req)
 		if err == nil && len(data) > 0 {
-			return sdk.OutSegment{Kind: sdk.Image, Image: &sdk.ImageSource{Bytes: data}}
+			return append(mentions, sdk.OutSegment{Kind: sdk.Image, Image: &sdk.ImageSource{Bytes: data}})
 		}
 	}
 	if ctx.Err() == nil {
@@ -72,5 +83,5 @@ func (p *assistant) answerPart(ctx context.Context, t *task, g groupSettings, an
 		}
 		p.host.Log("WARN", "render_failed "+t.run.ID+" "+reason)
 	}
-	return sdk.OutSegment{Kind: sdk.Text, Text: "渲染失败\n" + body}
+	return mentionParts("渲染失败\n" + body)
 }
