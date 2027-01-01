@@ -2,9 +2,9 @@
 
 xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件。每个群可选择 DeepSeek 或 OpenAI Responses API 模型，支持原生 @ 群成员、Markdown 和数学公式图片回复、图片理解、文件附件问答、GPT 生图与文件生成、天气、网页搜索、正文读取、按群共享的长期记忆和定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
 
-## 构建 0.10.1
+## 构建 0.10.2
 
-准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `9d9b1c9abda58162d8b28411da89b14df6302c97`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
+准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `714257b5df7e71f37ba9e4c35255eaf8695ab206`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
 
 在插件源码根目录运行以下命令。插件使用 MIT 许可的 [robfig/cron v3.0.1](https://github.com/robfig/cron/tree/v3.0.1)。请准备好 Go 模块代理或已缓存的依赖。以下步骤仅在临时构建目录内补充依赖并生成 vendor。构建产物会留在命令打印的临时目录中。
 
@@ -12,7 +12,7 @@ xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 Q
 set -eu
 assistant_src=$(pwd -P)
 core_repo=${CORE_REPO:-https://github.com/ZhenForest/xsbot-core.git}
-core_commit=9d9b1c9abda58162d8b28411da89b14df6302c97
+core_commit=714257b5df7e71f37ba9e4c35255eaf8695ab206
 
 export GOENV=off GOFLAGS= GOWORK=off GOTOOLCHAIN=local
 export GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 CC=gcc
@@ -55,7 +55,9 @@ go vet -mod=vendor ./examples/xsbot-assistant
 
 ## 主动群聊
 
-每群单独设置查看间隔。默认静默时随机等待 15–30 分钟，活跃时等待 2–5 分钟。一次聊天请求重新计时，工具续答、请求重试、摘要和定时任务不重置。到期没有新来信就跳过本次请求并重新计时。决定发言后保持活跃 10 分钟，再次决定发言时延长。回到静默时保留上次查看以来的时间。
+在「群聊配置」中展开目标群，静默和活跃两组查看间隔分别填写上下限，单位为分钟。两端填相同的正整数可固定间隔。「发言后活跃时长」单独填写。
+
+默认静默时随机等待 15–30 分钟，活跃时等待 2–5 分钟。一次聊天请求重新计时，工具续答、请求重试、摘要和定时任务不重置。到期没有新来信就跳过本次请求并重新计时。决定发言后保持活跃 10 分钟，再次决定发言时延长。回到静默时保留上次查看以来的时间。
 
 Core 只投递 Rule 放行的消息。要接收目标群的全部来信，可为该群设置 `all: true`，按需设置 `continue: true` 让后续插件继续匹配。先确认数据范围，群成员之间的普通聊天也会记入本群历史并随请求交给模型。图片和文件默认只记文字占位，直接 @ 时按权限处理本次附带或引用的媒体。
 
@@ -179,6 +181,7 @@ Core 只投递 Rule 放行的消息。要接收目标群的全部来信，可为
 
 ## 从旧版升级
 
+- 0.10.2 将群聊查看间隔分组显示。请使用上方配套的 Core 并刷新管理页。配置、Rule 和群记忆无需迁移。
 - 0.10.1 新增原生 @。从 0.10.0 升级无需更改 Core、配置、Rule 或群记忆。
 - 0.10.0 沿用当前 Core 和 SDK。先备份配置、群记忆及运行账本。旧群记忆首次记录新来信时升级为第 2 版。回退需恢复匹配的插件和数据，核对定时任务进度。旧群人格如限制主动发言或要求渲染标记占最终回复首行，请一并更新。
 - 0.9.7 沿用 0.9.6 的 Core、SDK 和配置。回退前备份最新数据。如果群记忆中某轮的工具步骤超过 3 步，或某一步的调用超过 3 次，旧版会拒绝读取。请先在新版群记忆编辑器中移除相应条目的 `reasoning` 字段，保留可见问答。
@@ -255,4 +258,4 @@ GPT 和 DeepSeek 联网后默认按群人格回答。需要出处或链接时，
 
 本仓库提供插件源码、[渲染资源及其许可](render/README.md)、模拟测试、构建说明和许可证。已编译产物、运行配置、群 Rule、凭据、群记忆、日志和部署资料保存在各自的构建或运行环境。
 
-项目自有源码采用 Apache-2.0。使用固定 Core 的 SDK、已锁定的依赖和 [robfig/cron 的 MIT 许可](https://github.com/robfig/cron/blob/v3.0.1/LICENSE)。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/9d9b1c9abda58162d8b28411da89b14df6302c97/THIRD_PARTY_NOTICES.md)
+项目自有源码采用 Apache-2.0。使用固定 Core 的 SDK、已锁定的依赖和 [robfig/cron 的 MIT 许可](https://github.com/robfig/cron/blob/v3.0.1/LICENSE)。 [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Core 的第三方声明](https://github.com/ZhenForest/xsbot-core/blob/714257b5df7e71f37ba9e4c35255eaf8695ab206/THIRD_PARTY_NOTICES.md)
