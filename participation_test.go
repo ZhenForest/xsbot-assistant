@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,41 @@ func waitHistory(t *testing.T, p *assistant, n int) memoryFile {
 		return len(m.Entries) >= n
 	})
 	return m
+}
+
+func TestHistoryImageExpiryAcrossTriggers(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := &assistant{now: func() time.Time { return now }, images: make(map[imageKey]uploadedImage)}
+	g := groupSettings{ID: "103", Tools: longTermMemoryToolName + "," + scheduleToolName, AllowAttachments: true}
+	history := memoryFile{Version: 2, Summary: "摘要", Entries: []memoryEntry{
+		{Kind: "incoming", MessageID: "1", User: []memoryPart{{Type: "text", Text: "照片"}, {Type: "image", Mark: "photo"}}},
+	}}
+	cfg := defaultConfig()
+	for _, profile := range []modelProfile{cfg.modelProfile, relayProfile()} {
+		cfg.modelProfile = profile
+		expires := now.Add(imageTTL)
+		p.cacheImage(imageKey{g.ID, "photo"}, uploadedImage{Value: "cached-photo", Expires: expires, Provider: imageProvider(profile)})
+		for _, want := range []string{"cached-photo", "[历史图片不可用]"} {
+			var prefix string
+			for _, trigger := range []string{"mention", "reply", "proactive"} {
+				job := &task{config: &cfg, run: runRecord{Group: g.ID, Trigger: trigger}}
+				c := chatConversation(job, g, history, []memoryPart{{Type: "text", Text: "本轮"}})
+				// Compare the serialized system, summary and first historical message.
+				var items any
+				if profile.Protocol == "responses" {
+					items = p.responsesInput(job, c).items[:3]
+				} else {
+					items = p.deepSeekMessages(job, c)[:3]
+				}
+				raw, err := json.Marshal(items)
+				if err != nil || !strings.Contains(string(raw), want) || prefix != "" && prefix != string(raw) {
+					t.Fatalf("%s %s: expected shared prefix with %q, got %s (%v)", profile.Protocol, trigger, want, raw, err)
+				}
+				prefix = string(raw)
+			}
+			now = expires
+		}
+	}
 }
 
 func TestOrdinaryInboxAndRestart(t *testing.T) {

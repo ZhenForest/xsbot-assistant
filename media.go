@@ -87,7 +87,7 @@ func (p *assistant) imageValue(t *task, part memoryPart, current bool) string {
 	if current {
 		return part.Payload
 	}
-	if t.proactive() || !t.config.Vision {
+	if !t.config.Vision {
 		return ""
 	}
 	p.imagesMu.Lock()
