@@ -22,8 +22,9 @@ type responseEnvelope struct {
 	} `json:"incomplete_details"`
 	Output []json.RawMessage `json:"output"`
 	Usage  struct {
-		Input  int64 `json:"input_tokens"`
-		Output int64 `json:"output_tokens"`
+		Input        int64           `json:"input_tokens"`
+		Output       int64           `json:"output_tokens"`
+		InputDetails json.RawMessage `json:"input_tokens_details"`
 	} `json:"usage"`
 }
 

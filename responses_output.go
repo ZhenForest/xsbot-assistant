@@ -31,6 +31,7 @@ func (r responseReply) finalText(limit int) string {
 
 // Only capabilities declared on this request may produce hosted results.
 type responseOptions struct {
+	sessionID          string
 	web, video, images bool
 	code               *responseCode
 	progress           func(string)
@@ -102,6 +103,16 @@ func parseResponses(raw io.Reader, opts responseOptions, u *usage) (responseRepl
 	}
 	u.Input += res.Usage.Input
 	u.Output += res.Usage.Output
+	// A relay may omit or misreport cache details. Count an explicit zero
+	// as a miss, but keep unknown samples out of both sides of the ratio.
+	var details struct {
+		Cached *int64 `json:"cached_tokens"`
+	}
+	if res.Usage.Input > 0 && json.Unmarshal(res.Usage.InputDetails, &details) == nil &&
+		details.Cached != nil && *details.Cached >= 0 && *details.Cached <= res.Usage.Input {
+		u.Cache.Input += res.Usage.Input
+		u.Cache.Cached += *details.Cached
+	}
 
 	var reply responseReply
 	var messages []responseItem

@@ -26,6 +26,32 @@ func responseText(answer string) *http.Response {
 	return jsonResponse(fmt.Sprintf(`{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":%q}]}],"usage":{"input_tokens":12,"output_tokens":5}}`, answer))
 }
 
+func checkResponseSession(t *testing.T, r *http.Request, body []byte, first string) string {
+	t.Helper()
+	var fields struct {
+		Key string `json:"prompt_cache_key"`
+	}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Error(err)
+	}
+	sessionID, threadID := r.Header.Get("Session-Id"), r.Header.Get("Thread-Id")
+	if fields.Key == "" || sessionID != fields.Key || threadID != fields.Key || first != "" && sessionID != first {
+		t.Errorf("prompt_cache_key=%q Session-Id=%q Thread-Id=%q first=%q", fields.Key, sessionID, threadID, first)
+	}
+	return sessionID
+}
+
+func checkNoResponseSession(t *testing.T, r *http.Request, body []byte) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Error(err)
+	}
+	if _, ok := fields["prompt_cache_key"]; ok || len(r.Header.Values("Session-Id")) != 0 || len(r.Header.Values("Thread-Id")) != 0 {
+		t.Errorf("unexpected Responses session on %s", r.URL.Path)
+	}
+}
+
 func TestProfileMigrationAndIsolation(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir()}
 	c := defaultConfig()
@@ -88,12 +114,14 @@ func TestProfileMigrationAndIsolation(t *testing.T) {
 
 func TestResponsesTurnAndSharedHistory(t *testing.T) {
 	var calls atomic.Int32
+	var session string
 	h := &fakeHost{dir: t.TempDir()}
 	p := pluginForTest(t, h, nil, func(r *http.Request) (*http.Response, error) {
 		data, _ := io.ReadAll(r.Body)
 		body := string(data)
 		n := calls.Add(1)
 		if n == 3 {
+			checkNoResponseSession(t, r, data)
 			if r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer ds-test" || strings.Contains(body, "opaque-private") || !strings.Contains(body, "weather-one") || !strings.Contains(body, "first answer") || strings.Contains(body, "https://docs.example/info") {
 				t.Error("cross-profile history", body)
 			}
@@ -115,6 +143,7 @@ func TestResponsesTurnAndSharedHistory(t *testing.T) {
 				t.Error("wrong format", bad, body)
 			}
 		}
+		session = checkResponseSession(t, r, data, session)
 		if n == 1 {
 			return jsonResponse(progressEvent + "event: response.completed\ndata: " + `{"type":"response.completed","response":{"status":"completed","output":[` + progressItem + `,{"type":"reasoning","id":"rs_1","encrypted_content":"opaque-private","summary":[]},{"type":"function_call","id":"fc_1","call_id":"weather-one","name":"get_weather","arguments":"{}"}]}}` + "\n\n"), nil
 		}
@@ -237,8 +266,10 @@ func TestResponsesScheduledRoutingAndConnection(t *testing.T) {
 		}
 		requests.Add(1)
 		if bytes.Contains(b, []byte("scheduled_task/")) {
+			checkResponseSession(t, r, b, "")
 			return responseText("[SAY]\nOK"), nil
 		}
+		checkNoResponseSession(t, r, b)
 		return responseText("OK"), nil
 	}, scheduleForm{Remaining: 1})
 	c := configureTest(t, p, func(f *configForm) {
@@ -451,11 +482,13 @@ func TestResponsesSummaryUsesVisibleHistory(t *testing.T) {
 		}
 		switch requests.Add(1) {
 		case 1:
+			checkNoResponseSession(t, r, raw)
 			if !strings.Contains(body, `"max_output_tokens":512`) || !strings.Contains(body, "old-answer") || strings.Contains(body, "recent-answer") || strings.Contains(body, `"tools"`) || strings.Contains(body, "function_call") {
 				t.Error(body)
 			}
 			return responseText("shared-compressed"), nil
 		case 2:
+			checkResponseSession(t, r, raw, "")
 			if strings.Contains(body, "old-answer") || !strings.Contains(body, "shared-compressed") || !strings.Contains(body, "recent-answer") || !strings.Contains(body, `"tools"`) {
 				t.Error(body)
 			}

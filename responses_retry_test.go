@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,12 +16,14 @@ func TestResponsesRetryContinuation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := &fakeHost{dir: t.TempDir()}
 		var continuation []byte
+		var session string
 		calls := 0
 		p := pluginForTest(t, h, nil, func(r *http.Request) (*http.Response, error) {
 			data, _ := io.ReadAll(r.Body)
 			calls++
+			session = checkResponseSession(t, r, data, session)
 			if calls == 1 {
-				return jsonResponse(`{"status":"completed","output":[{"type":"function_call","call_id":"weather-one","name":"get_weather","arguments":"{}"}]}`), nil
+				return jsonResponse(`{"status":"completed","output":[{"type":"function_call","call_id":"weather-one","name":"get_weather","arguments":"{}"}],"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":0}}}`), nil
 			}
 			if calls == 2 {
 				continuation = data
@@ -32,13 +35,17 @@ func TestResponsesRetryContinuation(t *testing.T) {
 			if calls == 3 {
 				return nil, io.ErrUnexpectedEOF
 			}
-			return jsonResponse(progressEvent + chatCompletedEvent), nil
+			final := strings.Replace(chatCompletedEvent, `"output":`, `"usage":{"input_tokens":300,"input_tokens_details":{"cached_tokens":240}},"output":`, 1)
+			return jsonResponse(progressEvent + final), nil
 		})
 		configureTest(t, p, func(f *configForm) {
 			f.Models = append(f.Models, relayProfile())
 			f.Groups = []groupSettings{{ID: "103", Profile: "relay", Tools: "get_weather"}}
 		})
 		run := webTurn(t, p, 8001)
+		if run.Usage.Cache != (promptCacheUsage{Input: 400, Cached: 240}) || run.cacheHitRate() != "60.00%" {
+			t.Fatal("retry changed cache accounting", run.Usage)
+		}
 		sent := h.messages()
 		if run.Usage.Model != 4 || run.Usage.Tools != 1 || run.ChatFailure != "" || run.Memory != "memory_committed" ||
 			len(sent) != 1 || sent[0][1].Text != "最终回答" {

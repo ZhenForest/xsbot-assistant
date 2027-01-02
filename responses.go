@@ -2,23 +2,34 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
+// UUIDv8 identifies a group's conversation on one provider. Editing or
+// clearing history doesn't change routing; prefix matching stays upstream.
+func (t *task) responsesSessionID() string {
+	sum := sha256.Sum256([]byte("xsbot-assistant/responses\x00" + conversationKey(t.target) + "\x00" + t.config.historyProvider()))
+	sum[6] = sum[6]&0x0f | 0x80
+	sum[8] = sum[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+}
+
 func (p *assistant) responsesChat(ctx context.Context, t *task, c conversation) (chatAnswer, string, error) {
 	input := p.responsesInput(t, c)
-	var progress func(string)
+	opts := responseOptions{sessionID: t.responsesSessionID()}
 	if t.run.ScheduleID != "" {
-		progress = func(text string) { p.sendProgress(ctx, t, text) }
+		opts.progress = func(text string) { p.sendProgress(ctx, t, text) }
 	}
 	var answer chatAnswer
 	for {
 		if !input.fits(t.config.InputBudget) {
 			return chatAnswer{}, "model", errors.New("input_budget_exhausted")
 		}
-		reply, err := p.completeResponses(ctx, t, input, c.tools, t.config.MaxTokens, modelCallLimit, progress)
+		reply, err := p.completeResponses(ctx, t, input, c.tools, t.config.MaxTokens, modelCallLimit, opts)
 		if err != nil {
 			return chatAnswer{}, "model", err
 		}
@@ -41,7 +52,7 @@ func (p *assistant) responsesChat(ctx context.Context, t *task, c conversation) 
 	}
 }
 
-func (p *assistant) completeResponses(ctx context.Context, t *task, input responseInput, names []string, maxTokens, callLimit int, progress func(string)) (responseReply, error) {
+func (p *assistant) completeResponses(ctx context.Context, t *task, input responseInput, names []string, maxTokens, callLimit int, opts responseOptions) (responseReply, error) {
 	c := t.config
 	ctx, release, err := p.modelContext(ctx, t, callLimit, time.Duration(c.ChatSeconds)*time.Second)
 	if err != nil {
@@ -49,11 +60,14 @@ func (p *assistant) completeResponses(ctx context.Context, t *task, input respon
 	}
 	defer release()
 	req := map[string]any{"model": c.Model, "input": input.items, "store": false, "stream": true, "max_output_tokens": maxTokens}
+	if opts.sessionID != "" {
+		req["prompt_cache_key"] = opts.sessionID
+	}
 	if c.Thinking {
 		req["reasoning"] = map[string]string{"effort": c.Effort}
 	}
 	var declarations []any
-	opts := responseOptions{video: input.video, progress: progress}
+	opts.video = input.video
 	if input.video {
 		declarations = append(declarations, map[string]string{"type": "video_read", "execution": "server"})
 	}

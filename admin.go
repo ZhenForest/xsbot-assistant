@@ -238,6 +238,19 @@ func (p *assistant) testConnection(ctx context.Context, c *config, name string) 
 	return fmt.Sprintf("模型连接成功。输入 %d Token，输出 %d Token。", t.run.Usage.Input, t.run.Usage.Output), nil
 }
 
+// The ledger stores counts per attempt. Compute the whole run's rate only for display.
+func (r runRecord) cacheHitRate() string {
+	total := r.Usage.Cache
+	for _, prev := range r.PreviousUsage {
+		total.Input += prev.Cache.Input
+		total.Cached += prev.Cache.Cached
+	}
+	if total.Input == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%.2f%%", 100*float64(total.Cached)/float64(total.Input))
+}
+
 func (p *assistant) queryRuns(ctx context.Context, c *config, arg runSelector, detail bool) (string, error) {
 	if detail && !opaqueID(arg.ID) {
 		return "", errors.New("运行 ID 无效")
@@ -276,7 +289,10 @@ func (p *assistant) queryRuns(ctx context.Context, c *config, arg runSelector, d
 					if r.Pending != nil {
 						r.LegacyAnswer, r.Pending = r.Pending.Entry.Assistant, nil
 					}
-					b, err := json.MarshalIndent(r, "", "  ")
+					b, err := json.MarshalIndent(struct {
+						runRecord
+						CacheHitRate string `json:"prompt_cache_hit_rate,omitempty"`
+					}{r, r.cacheHitRate()}, "", "  ")
 					return string(b), err
 				}
 			}

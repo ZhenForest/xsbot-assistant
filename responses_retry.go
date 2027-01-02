@@ -15,6 +15,10 @@ import (
 // Replay only this serialized request. Uploads, local tools, artifact downloads
 // and QQ delivery all live outside the loop. Scheduled runs retry separately.
 func (p *assistant) requestResponses(ctx context.Context, t *task, data []byte, opts responseOptions, callLimit int) (responseReply, error) {
+	var headers http.Header
+	if opts.sessionID != "" {
+		headers = http.Header{"Session-Id": {opts.sessionID}, "Thread-Id": {opts.sessionID}}
+	}
 	progressSent := false
 	if send := opts.progress; send != nil {
 		opts.progress = func(text string) {
@@ -29,7 +33,7 @@ func (p *assistant) requestResponses(ctx context.Context, t *task, data []byte, 
 		p.beginDecision(t, callLimit)
 		t.run.Usage.Model++
 		var reply responseReply
-		res, err := postRequest(ctx, p.client, t.config.ModelURL+"/responses", t.config.ModelKey, "application/json", bytes.NewReader(data))
+		res, err := postRequest(ctx, p.client, t.config.ModelURL+"/responses", t.config.ModelKey, "application/json", bytes.NewReader(data), headers)
 		if err == nil {
 			if res.StatusCode == http.StatusOK || res.StatusCode == http.StatusCreated {
 				reply, err = parseResponses(res.Body, opts, &t.run.Usage)

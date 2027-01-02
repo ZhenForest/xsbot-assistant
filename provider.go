@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -33,7 +34,7 @@ type transientFailure string
 
 func (e transientFailure) Error() string { return string(e) }
 
-func postRequest(ctx context.Context, client *http.Client, address, key, contentType string, data io.Reader) (*http.Response, error) {
+func postRequest(ctx context.Context, client *http.Client, address, key, contentType string, data io.Reader, headers http.Header) (*http.Response, error) {
 	if key == "" {
 		return nil, errors.New("credential_missing")
 	}
@@ -41,6 +42,7 @@ func postRequest(ctx context.Context, client *http.Client, address, key, content
 	if err != nil {
 		return nil, errors.New("request_invalid")
 	}
+	maps.Copy(req.Header, headers)
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Authorization", "Bearer "+key)
 	res, err := client.Do(req)
@@ -58,7 +60,7 @@ func postRequest(ctx context.Context, client *http.Client, address, key, content
 }
 
 func limitResponse(ctx context.Context, client *http.Client, address, key, contentType string, data io.Reader, limit int) ([]byte, error) {
-	res, err := postRequest(ctx, client, address, key, contentType, data)
+	res, err := postRequest(ctx, client, address, key, contentType, data, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +122,7 @@ func (p *assistant) fitsConversation(t *task, c conversation) bool {
 func (p *assistant) completeText(ctx context.Context, t *task, c conversation, maxTokens, callLimit, limit int) (string, error) {
 	switch t.config.Protocol {
 	case "responses":
-		reply, err := p.completeResponses(ctx, t, p.responsesInput(t, c), nil, maxTokens, callLimit, nil)
+		reply, err := p.completeResponses(ctx, t, p.responsesInput(t, c), nil, maxTokens, callLimit, responseOptions{})
 		return reply.finalText(limit), err
 	case "deepseek":
 		reply, err := p.completeDeepSeek(ctx, t, p.deepSeekMessages(t, c), nil, maxTokens, callLimit)
