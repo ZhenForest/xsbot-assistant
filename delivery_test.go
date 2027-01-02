@@ -190,7 +190,6 @@ func scheduledFileTask(t *testing.T, h *fakeHost) (*assistant, *scheduleClock, *
 	job, reply := fileTask(t, p, c, answerContent{{Text: "附件"}, fileBlock("a.txt", "private-file-a"), fileBlock("b.txt", "private-file-b"), fileBlock("c.txt", "private-file-c")})
 	s := c.Schedules[0]
 	job.ref = sdk.MessageRef{}
-	job.scheduleRevision = s.Revision
 	r := &job.run
 	r.Decision = "say"
 	r.Origin, r.ScheduleID, r.ScheduleRev, r.Slot, r.Try = "scheduled", s.ID, s.Revision, clock.now(), 1

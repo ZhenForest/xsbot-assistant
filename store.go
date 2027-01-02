@@ -282,7 +282,16 @@ func (p *assistant) addRun(l *ledger, r runRecord) bool {
 	return true
 }
 
-func (p *assistant) putRun(r runRecord) (err error) {
+func (p *assistant) putRun(r runRecord) error {
+	l, err := p.readLedger(r.Group)
+	if err != nil {
+		return err
+	}
+	return p.updateRun(l, r)
+}
+
+// The caller holds stateMu from the ledger read through this write.
+func (p *assistant) updateRun(l ledger, r runRecord) (err error) {
 	done := r.Notice || r.Status == "sent" || !r.inFlight()
 	if r.ScheduleID != "" && done {
 		defer func() {
@@ -290,10 +299,6 @@ func (p *assistant) putRun(r runRecord) (err error) {
 				p.removeRetryMedia(r.ID)
 			}
 		}()
-	}
-	l, err := p.readLedger(r.Group)
-	if err != nil {
-		return err
 	}
 	if done || (r.Status != "retry_wait" && len(r.Deliveries) <= 1) {
 		r.Pending, r.LegacyAnswer = nil, ""
@@ -357,6 +362,26 @@ func (p *assistant) putRun(r runRecord) (err error) {
 	return nil
 }
 
+// A confirmed send stays sent. A silent decision is complete only if its
+// memory entry survived the interruption.
+func (p *assistant) interruptRun(r *runRecord, status, reason string) {
+	if r.Memory == "memory_pending" {
+		r.Memory = "memory_failed"
+		target, _ := groupTarget(r.Group)
+		if m, _, err := p.readMemory(target); err == nil && m.contains(r.ID) {
+			r.Memory = "memory_committed"
+		}
+		if r.Status == "sent" {
+			return
+		}
+		if r.Decision == "pass" && r.Memory == "memory_committed" {
+			r.Status = "silent"
+			return
+		}
+	}
+	r.Status, r.Reason = status, reason
+}
+
 func (p *assistant) recoverLedger(group string, c *config) error {
 	l, err := p.readLedger(group)
 	if err != nil {
@@ -395,19 +420,8 @@ func (p *assistant) recoverLedger(group string, c *config) error {
 		case resume || r.Status == "retry_wait":
 			// The schedule was removed, disabled or revised before shutdown.
 			r.Status, r.Reason, r.RetryAt = "canceled", "schedule_changed", time.Time{}
-		case r.Memory == "memory_pending":
-			r.Memory = "memory_failed"
-			target, _ := groupTarget(r.Group)
-			if m, _, err := p.readMemory(target); err == nil && m.contains(r.ID) {
-				r.Memory = "memory_committed"
-				if r.Decision == "pass" {
-					r.Status = "silent"
-				}
-			} else if r.Decision == "pass" {
-				r.Status, r.Reason = "interrupted", "process_restarted"
-			}
 		default:
-			r.Status, r.Reason = "interrupted", "process_restarted"
+			p.interruptRun(r, "interrupted", "process_restarted")
 		}
 		if stat, ok := l.Plans[r.ScheduleID]; ok && stat.Slot.Equal(r.Slot) {
 			stat.update(*r)

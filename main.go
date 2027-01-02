@@ -17,7 +17,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.10.6",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.10.7",
 	Description: "群聊、图文回复、文件生成、工具调用与定时群消息",
 }
 
@@ -30,35 +30,33 @@ var (
 )
 
 type task struct {
-	incomingID       string
-	requested        bool
-	botID            string
-	protected        map[string]bool
-	run              runRecord
-	target           sdk.Target
-	ref              sdk.MessageRef
-	senderID         int64
-	parts            []chatPart
-	messageAt        time.Time
-	epoch            uint64
-	config           *config
-	scheduleRevision string
-	selfChanged      bool
-	selfRevision     string
-	observedPlans    map[string]string
-	enqueued         time.Time
-	cancel           context.CancelFunc
-	toolResults      map[string]savedToolResult
-	longTerm         longTermContext
-	responseUploads  []string
-	code             responseCode
-	webSources       []webSource
+	incomingID      string
+	requested       bool
+	botID           string
+	protected       map[string]bool
+	run             runRecord
+	target          sdk.Target
+	ref             sdk.MessageRef
+	senderID        int64
+	parts           []chatPart
+	messageAt       time.Time
+	epoch           uint64
+	config          *config
+	selfRevision    *string // nil until a self-edit, empty revision after a self-delete.
+	observedPlans   map[string]string
+	enqueued        time.Time
+	cancel          context.CancelFunc
+	toolResults     map[string]savedToolResult
+	longTerm        longTermContext
+	responseUploads []string
+	code            responseCode
+	webSources      []webSource
 }
 
-type gate struct {
-	token chan struct{}
-	refs  int
-}
+const (
+	maxActiveGroups = 2
+	maxQueuedChats  = 32
+)
 
 type assistant struct {
 	inbox     []incoming
@@ -83,12 +81,9 @@ type assistant struct {
 	done              chan struct{}
 	wake              chan struct{}
 	modelSlots        chan struct{}
-	gates             map[string]*gate
 	epochs            map[string]uint64
-	active            map[string]*task
-	busyChats         map[string]bool
+	activeByGroup     map[string]*task // One worker per group, including schedules and notices.
 	chatQueue         []*task
-	chatCount         int
 	testingConnection bool
 	tools             map[string]registeredTool
 	imagesMu          sync.Mutex
@@ -103,14 +98,17 @@ func newAssistant() *assistant {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxConnsPerHost = 4
 	p := &assistant{
-		progress:  make(map[string]planProgress),
-		inboxWake: make(chan struct{}, 1),
-		views:     make(map[string]*groupView),
-		now:       time.Now, modelSlots: make(chan struct{}, 2), wake: make(chan struct{}, 1),
-		done: make(chan struct{}), epochs: make(map[string]uint64), gates: make(map[string]*gate),
-		active: make(map[string]*task), busyChats: make(map[string]bool),
-		images:    make(map[imageKey]uploadedImage),
-		forecasts: make(map[forecastCacheKey]cachedForecast),
+		progress:      make(map[string]planProgress),
+		inboxWake:     make(chan struct{}, 1),
+		views:         make(map[string]*groupView),
+		now:           time.Now,
+		modelSlots:    make(chan struct{}, 2),
+		wake:          make(chan struct{}, 1),
+		done:          make(chan struct{}),
+		epochs:        make(map[string]uint64),
+		activeByGroup: make(map[string]*task),
+		images:        make(map[imageKey]uploadedImage),
+		forecasts:     make(map[forecastCacheKey]cachedForecast),
 		client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("redirect_rejected")
 		}},
@@ -241,34 +239,12 @@ func (p *assistant) Deliver(m sdk.Message) sdk.DeliveryResult {
 	return p.acceptIncoming(m)
 }
 
-func (p *assistant) queueSchedule(m sdk.Message, source schedule, run runRecord) sdk.DeliveryResult {
-	now := p.now().UTC()
-	group := run.Group
-	sender := "定时任务 scheduled_task/" + source.ID
-	messageAt, _ := messageTime(m)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.open {
-		return sdk.DeliveryResult{Reason: "plugin_unavailable"}
-	}
-	if _, ok := p.config.group(group); !ok {
-		return sdk.DeliveryResult{Reason: "group_unconfigured"}
-	}
-	parts, err := chatInput(m, now, sender, p.config.forGroup(group).Protocol)
-	if err != nil {
-		return sdk.DeliveryResult{Reason: err.Error()}
-	}
-	if !p.config.scheduleActive(source.ID, source.Revision) {
-		return sdk.DeliveryResult{Reason: "schedule_inactive"}
-	}
-	return p.enqueueLocked(&task{run: run, epoch: p.epochs[group], target: m.Ref.Target, ref: m.Ref,
-		parts: parts, messageAt: messageAt, scheduleRevision: source.Revision, enqueued: now})
-}
-
 func (p *assistant) enqueueLocked(t *task) sdk.DeliveryResult {
 	run, group := t.run, t.run.Group
-	if _, ok := p.active[run.ID]; ok {
-		return sdk.DeliveryResult{Reason: "duplicate_message"}
+	for _, active := range p.activeByGroup {
+		if active.run.ID == run.ID {
+			return sdk.DeliveryResult{Reason: "duplicate_message"}
+		}
 	}
 	groupPending := 0
 	for _, queued := range p.chatQueue {
@@ -279,7 +255,7 @@ func (p *assistant) enqueueLocked(t *task) sdk.DeliveryResult {
 			groupPending++
 		}
 	}
-	if !run.Notice && (len(p.chatQueue) >= 32 || groupPending >= 4) {
+	if !run.Notice && (len(p.chatQueue) >= maxQueuedChats || groupPending >= 4) {
 		return sdk.DeliveryResult{Reason: "chat_queue_full"}
 	}
 	p.chatQueue = append(p.chatQueue, t)
@@ -288,29 +264,20 @@ func (p *assistant) enqueueLocked(t *task) sdk.DeliveryResult {
 }
 
 func (p *assistant) dispatchLocked() {
-	if !p.open {
-		return
-	}
-	for p.chatCount < 2 {
-		i := slices.IndexFunc(p.chatQueue, func(t *task) bool { return !p.busyChats[t.run.Group] })
+	for p.open && len(p.activeByGroup) < maxActiveGroups {
+		i := slices.IndexFunc(p.chatQueue, func(t *task) bool { return p.activeByGroup[t.run.Group] == nil })
 		if i < 0 {
-			break
+			return
 		}
 		t := p.chatQueue[i]
 		p.chatQueue = slices.Delete(p.chatQueue, i, i+1)
-		p.busyChats[t.run.Group] = true
-		p.chatCount++
-		p.launchLocked(t)
+		t.config = p.config.forGroup(t.run.Group)
+		ctx, cancel := context.WithTimeout(p.ctx, time.Duration(t.config.ChatSeconds)*time.Second)
+		t.cancel = cancel
+		p.activeByGroup[t.run.Group] = t
+		p.wait.Add(1)
+		go p.runTask(ctx, t)
 	}
-}
-
-func (p *assistant) launchLocked(t *task) {
-	t.config = p.config.forGroup(t.run.Group)
-	ctx, cancel := context.WithTimeout(p.ctx, time.Duration(t.config.ChatSeconds)*time.Second)
-	t.cancel = cancel
-	p.active[t.run.ID] = t
-	p.wait.Add(1)
-	go p.runTask(ctx, t)
 }
 
 func (p *assistant) runTask(ctx context.Context, t *task) {
@@ -323,9 +290,7 @@ func (p *assistant) runTask(ctx context.Context, t *task) {
 			p.recoverTaskPanic(t)
 		}
 		p.mu.Lock()
-		delete(p.active, t.run.ID)
-		delete(p.busyChats, t.run.Group)
-		p.chatCount--
+		delete(p.activeByGroup, t.run.Group)
 		p.dispatchLocked()
 		p.mu.Unlock()
 		if t.run.ScheduleID != "" {
@@ -370,7 +335,7 @@ func (p *assistant) startRun(t *task) bool {
 	}
 	t.run.Profile = t.config.Name
 	t.run.Started, t.run.Status, t.run.ConfigRev = p.now().UTC(), "running", t.config.Revision
-	if err := p.putRun(t.run); err != nil {
+	if err := p.updateRun(l, t.run); err != nil {
 		p.host.Log("WARN", "state_write_failed "+t.run.ID)
 		return false
 	}
@@ -390,18 +355,12 @@ func (p *assistant) recoverTaskPanic(t *task) {
 	}
 	r := l.Runs[i]
 	r.Ended = p.now().UTC()
-	switch {
-	case r.Status == "sending":
+	if r.Status == "sending" {
 		r.Status, r.Reason = "send_unknown", "worker_panic"
-	case r.Memory == "memory_pending":
-		r.Memory = "memory_failed"
-		if m, _, err := p.readMemory(t.target); err == nil && m.contains(r.ID) {
-			r.Memory = "memory_committed"
-		}
-	default:
-		r.Status, r.Reason = "failed", "worker_panic"
+	} else {
+		p.interruptRun(&r, "failed", "worker_panic")
 	}
-	if err := p.putRun(r); err != nil {
+	if err := p.updateRun(l, r); err != nil {
 		p.host.Log("WARN", "state_write_failed "+t.run.ID)
 	}
 }
@@ -411,7 +370,7 @@ func (p *assistant) finish(t *task, status, reason string) {
 	defer p.stateMu.Unlock()
 	t.run.Status, t.run.Reason, t.run.Ended = status, reason, p.now().UTC()
 	retryable := status == "send_unavailable" || status == "skipped" || status == "failed" && reason != "retry_media_write_failed"
-	if retryable && t.run.ScheduleID != "" && !t.selfChanged && p.checkTask(context.Background(), t) == nil {
+	if retryable && t.run.ScheduleID != "" && t.selfRevision == nil && p.checkTask(context.Background(), t) == nil {
 		t.run.deferRetry(p.now())
 		if !t.run.Notice && t.run.Pending != nil && len(t.run.Pending.media) > 0 {
 			if err := p.saveRetryMedia(&t.run); err != nil {
@@ -457,12 +416,12 @@ func (p *assistant) checkTaskLocked(t *task) error {
 	if _, ok := p.config.group(t.run.Group); !ok {
 		return context.Canceled
 	}
-	if t.selfChanged {
+	if t.selfRevision != nil {
 		row, _ := p.config.schedule(t.run.ScheduleID)
-		if row.Revision != t.selfRevision {
+		if row.Revision != *t.selfRevision {
 			return context.Canceled
 		}
-	} else if t.run.ScheduleID != "" && !p.config.scheduleActive(t.run.ScheduleID, t.scheduleRevision) {
+	} else if t.run.ScheduleID != "" && !p.config.scheduleActive(t.run.ScheduleID, t.run.ScheduleRev) {
 		return context.Canceled
 	}
 	return nil
@@ -485,32 +444,6 @@ func (p *assistant) toolGranted(t *task, name string) bool {
 	groupAtStart, _ := t.config.group(t.run.Group)
 	current, _ := p.config.group(t.run.Group)
 	return slices.Contains(tokens(groupAtStart.Tools), name) && slices.Contains(tokens(current.Tools), name)
-}
-
-func (p *assistant) lockConversation(ctx context.Context, group string) (func(), error) {
-	p.mu.Lock()
-	g := p.gates[group]
-	if g == nil {
-		g = &gate{token: make(chan struct{}, 1)}
-		p.gates[group] = g
-	}
-	g.refs++
-	p.mu.Unlock()
-	unref := func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		g.refs--
-		if g.refs == 0 {
-			delete(p.gates, group)
-		}
-	}
-	select {
-	case g.token <- struct{}{}:
-		return func() { <-g.token; unref() }, nil
-	case <-ctx.Done():
-		unref()
-		return nil, ctx.Err()
-	}
 }
 
 func (p *assistant) managementConfig(ctx context.Context, revision string) (*config, error) {
@@ -550,23 +483,22 @@ func (p *assistant) commitConfig(ctx context.Context, c *config) error {
 
 func (p *assistant) publishConfig(c *config) {
 	p.mu.Lock()
-	for _, g := range p.config.Groups {
-		newGroup, ok := c.group(g.ID)
-		if !ok {
+	previous := p.config
+	p.config = c
+	p.syncViews(c)
+	for _, g := range previous.Groups {
+		if _, ok := c.group(g.ID); !ok {
 			p.epochs[g.ID]++
 		}
-		for _, t := range p.active {
-			attachmentsRevoked := g.AllowAttachments && !newGroup.AllowAttachments && slices.ContainsFunc(t.parts, isAttachmentPart)
-			renderRevoked := g.AllowRender && !newGroup.AllowRender
-			if t.run.Group == g.ID && (!ok || t.config.modelProfile != c.forGroup(g.ID).modelProfile || permissionRemoved(g.Tools, newGroup.Tools) || attachmentsRevoked || renderRevoked) {
-				t.cancel()
-			}
-		}
 	}
-	p.syncViews(c)
-	p.config = c
-	for _, t := range p.active {
-		if p.checkTaskLocked(t) != nil {
+	for id, t := range p.activeByGroup {
+		old, _ := previous.group(id)
+		current, _ := c.group(id)
+		profile, _ := c.profile(current.Profile)
+		renderRevoked := old.AllowRender && !current.AllowRender
+		attachmentsRevoked := old.AllowAttachments && !current.AllowAttachments && slices.ContainsFunc(t.parts, isAttachmentPart)
+		if p.checkTaskLocked(t) != nil || t.config.modelProfile != profile ||
+			permissionRemoved(old.Tools, current.Tools) || renderRevoked || attachmentsRevoked {
 			t.cancel()
 		}
 	}
@@ -578,8 +510,9 @@ func (p *assistant) publishConfig(c *config) {
 }
 
 func permissionRemoved(old, current string) bool {
+	granted := tokens(current)
 	for _, name := range tokens(old) {
-		if !slices.Contains(tokens(current), name) {
+		if !slices.Contains(granted, name) {
 			return true
 		}
 	}

@@ -365,7 +365,7 @@ func (p *assistant) appendMemory(t *task, m memoryFile, entry memoryEntry) error
 		if current.Generation != m.Generation || current.Latest <= m.Latest {
 			return sdk.ErrDocumentConflict
 		}
-		// The group execution gate excludes other decisions. New incoming
+		// The group worker serializes decisions. New incoming
 		// rows extend this snapshot even if a summary shortened its prefix.
 		tail := slices.IndexFunc(current.Entries, func(e memoryEntry) bool { return e.Seq > m.Latest })
 		if tail < 0 {
@@ -421,10 +421,8 @@ func (p *assistant) invalidateGroup(id string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.epochs[id]++
-	for _, t := range p.active {
-		if t.run.Group == id {
-			t.cancel()
-		}
+	if t := p.activeByGroup[id]; t != nil {
+		t.cancel()
 	}
 }
 

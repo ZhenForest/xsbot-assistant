@@ -133,15 +133,15 @@ func TestResponsesMediaLimits(t *testing.T) {
 	for range responsesImageCount {
 		msg.Segments = append(msg.Segments, sdk.Segment{Kind: sdk.Image, Resource: &sdk.Resource{Token: strings.Repeat("a", 64)}})
 	}
-	if _, err := chatInput(msg, time.Now(), "a", "responses"); err != nil {
+	if _, err := chatInput(msg, time.Now(), "responses"); err != nil {
 		t.Fatal(err)
 	}
 	msg.Segments = append(msg.Segments, sdk.Segment{Kind: sdk.Image})
-	if _, err := chatInput(msg, time.Now(), "a", "responses"); err == nil {
+	if _, err := chatInput(msg, time.Now(), "responses"); err == nil {
 		t.Fatal("accepted too many images")
 	}
 	msg.Segments = msg.Segments[:10]
-	if _, err := chatInput(msg, time.Now(), "a", "deepseek"); err == nil {
+	if _, err := chatInput(msg, time.Now(), "deepseek"); err == nil {
 		t.Fatal("DeepSeek image limit changed")
 	}
 }

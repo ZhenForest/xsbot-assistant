@@ -75,6 +75,67 @@ func TestHistoryImageExpiryAcrossTriggers(t *testing.T) {
 	}
 }
 
+func TestInterruptedSilentDecision(t *testing.T) {
+	p := pluginForTest(t, &fakeHost{dir: t.TempDir()}, nil, nil)
+	closeTestPlugin(t, p)
+	target, _ := groupTarget("103")
+	now := time.Now().UTC()
+	m := memoryFile{Version: 2, Revision: newID(), Entries: []memoryEntry{{ID: newID(), Kind: "silent", At: now}}}
+	if err := p.writeMemory(target, m, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ id, status, memory string }{
+		{m.Entries[0].ID, "silent", "memory_committed"},
+		{newID(), "failed", "memory_failed"},
+	} {
+		r := runRecord{ID: tc.id, Group: "103", Origin: "chat", Created: now, Status: "running", Decision: "pass", Memory: "memory_pending"}
+		if err := p.putRun(r); err != nil {
+			t.Fatal(err)
+		}
+		p.recoverTaskPanic(&task{target: target, run: r})
+		got := terminalRun(t, p, r.Group, r.ID)
+		if got.Status != tc.status || got.Memory != tc.memory {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestDispatchSkipsBusyGroup(t *testing.T) {
+	h := &fakeHost{dir: t.TempDir()}
+	release := make(chan struct{}, 1)
+	defer close(release)
+	h.send = func(target sdk.Target) (sdk.SendResult, error) {
+		id := int64(len(h.messages()))
+		if id == 1 {
+			<-release
+		}
+		return sdk.SendResult{Ref: sdk.MessageRef{Target: target, ID: id}, ConfirmedAt: time.Now()}, nil
+	}
+	p := pluginForTest(t, h, nil, func(*http.Request) (*http.Response, error) {
+		return modelText("[SAY]\nok"), nil
+	})
+	configureTest(t, p, func(f *configForm) {
+		f.Models[0].ModelKey = "test"
+		f.Groups = []groupSettings{{ID: "103"}, {ID: "104"}}
+	})
+	deliverTest(t, p, groupMessage(1, "first"))
+	until(t, func() bool { return len(h.messages()) == 1 })
+	deliverTest(t, p, groupMessage(2, "same group"))
+	waitHistory(t, p, 2)
+	other := groupMessage(3, "other group")
+	other.Ref.Target.ID = 104
+	deliverTest(t, p, other)
+	until(t, func() bool { return len(h.messages()) >= 2 })
+	if sent := h.messages(); len(sent) != 2 || sent[1][0].Ref == nil || *sent[1][0].Ref != other.Ref {
+		t.Fatal("expected the other group to proceed while the first send is blocked")
+	}
+	release <- struct{}{}
+	until(t, func() bool { return len(h.messages()) == 3 })
+	if ref := h.messages()[2][0].Ref; ref == nil || ref.ID != 2 {
+		t.Fatal("second message did not resume in order")
+	}
+}
+
 func TestOrdinaryInboxAndRestart(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir()}
 	var calls, downloads atomic.Int32
@@ -120,7 +181,7 @@ func TestOrdinaryInboxAndRestart(t *testing.T) {
 	if m.Seen != 100 || m.Entries[100].Kind != "silent" || m.Entries[100].Reason != "他们正聊得开心。" {
 		t.Fatal(m.Seen, m.Entries[100])
 	}
-	until(t, func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.chatCount == 0 })
+	until(t, func() bool { p.mu.Lock(); defer p.mu.Unlock(); return len(p.activeByGroup) == 0 })
 	clock.advance(p, 31*60)
 	p.tickViews()
 	closeTestPlugin(t, p)

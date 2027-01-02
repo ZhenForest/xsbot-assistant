@@ -133,7 +133,7 @@ func (p *assistant) scheduler() {
 func (p *assistant) busySchedule(id string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, t := range p.active {
+	for _, t := range p.activeByGroup {
 		if t.run.ScheduleID == id {
 			return true
 		}
@@ -263,15 +263,33 @@ func (p *assistant) admitSchedule(s schedule, r runRecord) {
 		p.host.Log("WARN", "schedule_claim_failed "+s.ID)
 		return
 	}
-	target, _ := groupTarget(s.Group)
-	m := sdk.Message{Ref: sdk.MessageRef{Target: target}, MessageTime: sdk.Optional[time.Time]{State: sdk.Present, Value: r.Slot}, Segments: []sdk.Segment{{Kind: sdk.Text, Text: s.Prompt}}}
-	if result := p.queueSchedule(m, s, r); !result.Accepted {
+	if result := p.queueSchedule(s.Prompt, r); !result.Accepted {
 		r.Reason, r.Ended = result.Reason, p.now().UTC()
 		r.deferRetry(p.now())
 		if err := p.putRun(r); err != nil {
 			p.host.Log("WARN", "retry_write_failed "+s.ID)
 		}
 	}
+}
+
+func (p *assistant) queueSchedule(prompt string, r runRecord) sdk.DeliveryResult {
+	target, _ := groupTarget(r.Group)
+	// Schedules already have a validated, text-only prompt and a fixed slot.
+	now, at := p.now().UTC(), r.Slot.In(messageZone)
+	parts := []chatPart{speakerPart("定时任务 scheduled_task/" + r.ScheduleID), {text: prompt}, timePart(at, now)}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.open {
+		return sdk.DeliveryResult{Reason: "plugin_unavailable"}
+	}
+	if _, ok := p.config.group(r.Group); !ok {
+		return sdk.DeliveryResult{Reason: "group_unconfigured"}
+	}
+	if !p.config.scheduleActive(r.ScheduleID, r.ScheduleRev) {
+		return sdk.DeliveryResult{Reason: "schedule_inactive"}
+	}
+	return p.enqueueLocked(&task{run: r, epoch: p.epochs[r.Group], target: target,
+		parts: parts, messageAt: at, enqueued: now})
 }
 
 func (p *assistant) scheduleView(s schedule, now time.Time) scheduleForm {

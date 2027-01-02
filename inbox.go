@@ -22,19 +22,20 @@ func (p *assistant) acceptIncoming(m sdk.Message) sdk.DeliveryResult {
 		p.mu.Unlock()
 		return sdk.DeliveryResult{Reason: "plugin_unavailable"}
 	}
-	_, ok := p.config.group(group)
+	g, ok := p.config.group(group)
 	if !ok {
 		p.mu.Unlock()
 		return sdk.DeliveryResult{Reason: "group_unconfigured"}
 	}
 	epoch := p.epochs[group]
-	protocol := "record"
+	var protocol string
 	if m.WasAtBot {
-		protocol = p.config.forGroup(group).Protocol
+		profile, _ := p.config.profile(g.Profile)
+		protocol = profile.Protocol
 	}
 	p.mu.Unlock()
 	now := p.now().UTC()
-	parts, err := chatInput(m, now, nameOf(m.Sender), protocol)
+	parts, err := chatInput(m, now, protocol)
 	if err != nil {
 		return sdk.DeliveryResult{Reason: err.Error()}
 	}
@@ -42,7 +43,7 @@ func (p *assistant) acceptIncoming(m sdk.Message) sdk.DeliveryResult {
 	entry := memoryEntry{ID: stableID("incoming:" + group + ":" + id), Kind: "incoming", MessageID: id, Author: decimal(m.Sender.ID)}
 	t := &task{incomingID: entry.ID, target: m.Ref.Target, ref: m.Ref, senderID: m.Sender.ID, parts: parts, epoch: epoch, enqueued: now,
 		run: runRecord{ID: stableID("chat:" + conversationKey(m.Ref.Target) + ":" + id), Group: group, Origin: "chat", Created: now, Status: "claimed"}}
-	t.messageAt, _ = messageTime(m)
+	t.messageAt = messageTime(m)
 	entry.At = t.messageAt
 	if m.BotID.State == sdk.Present && m.BotID.Value > 0 {
 		t.botID = decimal(m.BotID.Value)

@@ -71,7 +71,7 @@ func (p *assistant) tickViews() {
 }
 
 func (p *assistant) canView(group string) bool {
-	return p.open && p.chatCount < 2 && !p.busyChats[group] && len(p.chatQueue) < 32 &&
+	return p.open && len(p.activeByGroup) < maxActiveGroups && p.activeByGroup[group] == nil && len(p.chatQueue) < maxQueuedChats &&
 		!slices.ContainsFunc(p.inbox, func(i incoming) bool { return i.task.run.Group == group }) &&
 		!slices.ContainsFunc(p.chatQueue, func(t *task) bool { return t.run.Group == group })
 }

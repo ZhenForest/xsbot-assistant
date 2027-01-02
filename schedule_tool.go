@@ -284,18 +284,17 @@ func (p *assistant) manageSchedule(ctx context.Context, t *task, identity toolId
 		return scheduleError("任务详情过长")
 	}
 	self := a.ID != "" && a.ID == t.run.ScheduleID
-	wasChanged, priorRev := t.selfChanged, t.selfRevision
+	priorRev := t.selfRevision
 	if self {
 		p.mu.Lock()
-		t.selfChanged = true
 		updated, _ := next.schedule(a.ID)
-		t.selfRevision = updated.Revision
+		t.selfRevision = &updated.Revision
 		p.mu.Unlock()
 	}
 	if err := p.commitConfig(ctx, next); err != nil {
 		if self {
 			p.mu.Lock()
-			t.selfChanged, t.selfRevision = wasChanged, priorRev
+			t.selfRevision = priorRev
 			p.mu.Unlock()
 		}
 		return nil, err

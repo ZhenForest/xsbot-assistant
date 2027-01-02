@@ -19,15 +19,15 @@ type chatPart struct {
 
 var messageZone = time.FixedZone("CST", 8*60*60)
 
-func messageTime(m sdk.Message) (time.Time, bool) {
+func messageTime(m sdk.Message) time.Time {
 	if m.MessageTime.State != sdk.Present || m.MessageTime.Value.IsZero() {
-		return time.Time{}, false
+		return time.Time{}
 	}
 	t := m.MessageTime.Value.In(messageZone)
 	if t.Year() < 1 || t.Year() > 9999 {
-		return time.Time{}, false
+		return time.Time{}
 	}
-	return t, true
+	return t
 }
 
 func nameOf(s sdk.Sender) string {
@@ -44,17 +44,29 @@ func nameOf(s sdk.Sender) string {
 	return fmt.Sprintf("QQ %d", s.ID)
 }
 
+func speakerPart(sender string) chatPart {
+	return chatPart{text: "[发言者：" + sender + "]\n"}
+}
+
+func timePart(at, now time.Time) chatPart {
+	label := "消息时间"
+	if at.IsZero() {
+		at, label = now.In(messageZone), "系统时间"
+	}
+	return chatPart{text: "\n\n[" + label + "：" + at.Format(time.RFC3339) + "]"}
+}
+
 // Capture only the bounded, directly usable portion of a delivery. Strings
 // and resource tokens are copied as values; SDK metadata trees are discarded.
-func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPart, error) {
+func chatInput(m sdk.Message, now time.Time, protocol string) ([]chatPart, error) {
 	maxImages, maxSegments, maxTokens := deepSeekImageCount, 256, 64<<10
-	if protocol == "responses" || protocol == "record" {
+	if !m.WasAtBot || protocol == "responses" {
 		maxImages, maxSegments, maxTokens = responsesImageCount, 256+responsesImageCount, 1<<20
 	}
 	if len(m.Segments) > maxSegments {
 		return nil, errors.New("input_too_large")
 	}
-	parts := []chatPart{{text: "[发言者：" + sender + "]\n"}}
+	parts := []chatPart{speakerPart(nameOf(m.Sender))}
 	var segs, text, tokensSize, images int
 	var hasQuestion, hasAttachment, hasQuotedContent bool
 	var add func(sdk.Segment, bool) error
@@ -73,7 +85,7 @@ func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPar
 		case sdk.Face:
 			parts = append(parts, chatPart{text: sdk.QQFaceText(s)})
 		case sdk.Image:
-			if protocol == "record" {
+			if !m.WasAtBot {
 				parts = append(parts, chatPart{text: "[图片]"})
 				break
 			}
@@ -104,7 +116,7 @@ func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPar
 				return nil
 			}
 			header := "\n[引用发言者：" + nameOf(s.Quoted.Sender)
-			if ts, ok := messageTime(*s.Quoted); ok {
+			if ts := messageTime(*s.Quoted); !ts.IsZero() {
 				header += "，消息时间：" + ts.Format(time.RFC3339)
 			}
 			parts = append(parts, chatPart{text: header + "]\n"})
@@ -117,7 +129,7 @@ func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPar
 			hasQuotedContent = hasQuotedContent || len(parts) > before
 			parts = append(parts, chatPart{text: "\n[引用结束]\n"})
 		case sdk.File:
-			if !m.WasAtBot || protocol == "record" {
+			if !m.WasAtBot {
 				parts = append(parts, chatPart{text: "[文件]"})
 				break
 			}
@@ -146,36 +158,14 @@ func chatInput(m sdk.Message, now time.Time, sender, protocol string) ([]chatPar
 	} else if m.WasAtBot && hasQuotedContent && !hasQuestion {
 		parts = append(parts, chatPart{text: "\n[发言者引用了上述消息，未附带文字问题]"})
 	}
-	stamp, ok := messageTime(m)
-	label := "消息时间"
-	if !ok {
-		stamp, label = now.In(messageZone), "系统时间"
-	}
-	parts = append(parts, chatPart{text: "\n\n[" + label + "：" + stamp.Format(time.RFC3339) + "]"})
-	total := 0
-	for _, part := range parts {
-		total += len(part.text)
-		if part.attachment != nil {
-			total += len(attachmentLabel(part.attachment.name))
-		}
-	}
-	if total > 64<<10 || len(parts) > maxUserParts {
+	parts = append(parts, timePart(messageTime(m), now))
+	if len(parts) > maxUserParts {
 		return nil, errors.New("input_too_large")
 	}
 	return parts, nil
 }
 
 func (p *assistant) runChat(ctx context.Context, t *task) {
-	unlock, err := p.lockConversation(ctx, t.run.Group)
-	if err != nil {
-		p.finishError(t, ctx, "conversation", err)
-		return
-	}
-	defer unlock()
-	if err := p.checkTask(ctx, t); err != nil {
-		p.finishError(t, ctx, "admission", err)
-		return
-	}
 	p.stateMu.Lock()
 	m, _, err := p.readMemory(t.target)
 	p.mu.Lock()
