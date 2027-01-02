@@ -2,7 +2,7 @@
 
 xsbot-assistant 是 [xsbot-core](https://github.com/ZhenForest/xsbot-core) 的 QQ 群聊插件。每个群可选择 DeepSeek 或 OpenAI Responses API 模型，支持原生 @ 群成员、Markdown 和数学公式图片回复、图片理解、文件附件问答、GPT 生图与文件生成、天气、网页搜索、正文读取、按群共享的长期记忆和定时消息。同一个群的聊天和定时消息共用群人格、工具权限和记忆。
 
-## 构建 0.10.4
+## 构建 0.10.5
 
 准备 Linux/amd64、Go **1.27.3**、Git、GCC 和 C 开发库。Core 与 `.so` 在同一个检出目录中使用同一工具链、SDK 源码和构建参数。此版本的 Core 提交固定为 `714257b5df7e71f37ba9e4c35255eaf8695ab206`。如果已有公开 Core 的本地检出，可将 `CORE_REPO` 设为该目录的绝对路径。
 
@@ -252,7 +252,7 @@ GPT 和 DeepSeek 联网后默认按群人格回答。需要出处或链接时，
 | 纯文本、Excel（XLS、XLSX）、电子书（EPUB、MOBI） | 通过 DeepSeek Files 作为 `user_data` 上传。 |
 | JPEG、PNG、GIF、WebP | 使用原生图片理解。作为 QQ 文件发送时，同时开启附件解析和图片理解。 |
 
-文档、表格、电子书和纯文本使用 `deepseek` 协议和 `deepseek-flash`。QQ 文件附件有效期为 1 小时，文件 ID 仅用于本轮问答。普通 QQ 图片消息的有效期为 2 小时。 [DeepSeek 文件格式与解析](https://api-docs.deepseek.com/zh-cn/guides/document_parsing/)
+文档、表格、电子书和纯文本使用 `deepseek` 协议和 `deepseek-flash`。QQ 文件附件有效期为 1 小时，文件 ID 仅用于本轮问答。GPT 和 DeepSeek 均可在后续对话中复用普通 QQ 图片，最长 1 小时。 [DeepSeek 文件格式与解析](https://api-docs.deepseek.com/zh-cn/guides/document_parsing/)
 
 模型和摘要服务会收到用于生成回复的群聊内容。启用图片理解或附件解析后，相关图片和附件会发送至对应的模型或 Files 服务。天气和独立 Search / Fetch 使用各自配置的服务。群记忆和插件配置保存在 Core 分配的插件数据目录中。
 

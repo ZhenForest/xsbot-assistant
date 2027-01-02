@@ -20,7 +20,7 @@ import (
 
 const (
 	imageCacheBytes = 64 << 20
-	imageTTL        = 2 * time.Hour
+	imageTTL        = time.Hour
 )
 
 type imageKey struct{ group, mark string }

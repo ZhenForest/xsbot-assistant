@@ -871,13 +871,13 @@ func TestQuotedImageUploadsAndKeepsInputOrder(t *testing.T) {
 				values = append(values, part.FormName()+"="+string(b))
 			}
 			if !released.Load() || !slices.Equal(values, []string{
-				"purpose=user_data", "expires_after[anchor]=created_at", "expires_after[seconds]=7200",
+				"purpose=user_data", "expires_after[anchor]=created_at", "expires_after[seconds]=3600",
 			}) {
 				t.Errorf("media handle or multipart contract not satisfied: %v", values)
 			}
 			now := time.Now().Unix()
 			return jsonResponse(fmt.Sprintf(`{"id":"file-api-quoted","object":"file","bytes":%d,"created_at":%d,"expires_at":%d}`,
-				imageBytes.Len(), now, now+7200)), nil
+				imageBytes.Len(), now, now+3600)), nil
 		}
 		b, _ := io.ReadAll(r.Body)
 		pre, photo, post := bytes.Index(b, []byte("before photo")), bytes.Index(b, []byte("file-api-quoted")), bytes.Index(b, []byte("after photo"))
