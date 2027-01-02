@@ -2,33 +2,15 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"time"
 	"github.com/ZhenForest/xsbot-core/sdk"
 )
 
-type quoteTarget struct {
-	ref    sdk.MessageRef
-	author string
-	at     time.Time
-}
-
 func messageNumber(s string) bool {
 	id, err := strconv.ParseInt(s, 10, 64)
 	return err == nil && id != 0 && decimal(id) == s
-}
-
-func (p *assistant) checkQuote(ctx context.Context, q quoteTarget) bool {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	msg, err := p.host.GetMessage(ctx, q.ref)
-	if err != nil || msg.Ref != q.ref || q.author != "" && decimal(msg.Sender.ID) != q.author {
-		return false
-	}
-	at, ok := messageTime(msg)
-	return !ok || q.at.IsZero() || at.Equal(q.at)
 }
 
 // Retain complete recent turns, not just the last N lines in a busy group.
@@ -63,55 +45,31 @@ func (m memoryFile) compressible(t *task, keep int) (rounds, older int) {
 }
 
 // Project immutable history into the two providers' shared conversation.
-// Numbers are meaningful only within this snapshot.
 func (c *conversation) describeEvents(t *task) {
 	m := c.history
 	if m.Version != 2 {
 		return
 	}
-	decide := t != nil && t.run.Trigger != ""
-	labels := map[string]int{}
 	var events []memoryEntry
 	for _, e := range m.Entries {
-		if e.Kind == "incoming" && decide && e.MessageID == decimal(t.ref.ID) {
+		if e.Kind == "incoming" && t != nil && e.MessageID == decimal(t.ref.ID) {
 			continue
-		}
-		prefix := ""
-		if decide && e.MessageID != "" {
-			id, _ := strconv.ParseInt(e.MessageID, 10, 64)
-			c.refs = append(c.refs, quoteTarget{sdk.MessageRef{Target: t.target, ID: id}, e.Author, e.At})
-			labels[e.MessageID] = len(c.refs)
-			prefix = fmt.Sprintf("[消息 %d]", len(c.refs))
-			for i, fileID := range e.FileIDs {
-				file, _ := strconv.ParseInt(fileID, 10, 64)
-				c.refs = append(c.refs, quoteTarget{sdk.MessageRef{Target: t.target, ID: file}, e.Author, e.At})
-				labels[fileID] = len(c.refs)
-				prefix += fmt.Sprintf("[后续文件 %d 消息 %d]", i+1, len(c.refs))
-			}
-			if n := labels[e.ReplyTo]; n > 0 {
-				prefix += fmt.Sprintf("[回复消息 %d]", n)
-			}
 		}
 		switch e.Kind {
 		case "incoming":
-			if decide && e.Seq > m.Seen {
-				prefix += "[新消息]"
-			}
-			if prefix != "" {
+			if t != nil && e.Seq > m.Seen {
 				e.User = slices.Clone(e.User)
-				e.User[0].Text = prefix + e.User[0].Text
+				e.User[0].Text = "[新消息]" + e.User[0].Text
 			}
-		case "chat":
-			e.Assistant = prefix + e.Assistant
 		case "sent":
-			e.Assistant = prefix + "[我已发言 " + e.Confirmed.In(messageZone).Format(time.RFC3339) + "]\n" + e.Assistant
+			e.Assistant = "[我已发言 " + e.Confirmed.In(messageZone).Format(time.RFC3339) + "]\n" + e.Assistant
 		case "silent":
 			e.Assistant = "[我未发言 " + e.At.In(messageZone).Format(time.RFC3339) + "，仅供自己参考，群友不可见]" + e.Reason
 		}
 		events = append(events, e)
 	}
 	c.history.Entries = events
-	if !decide {
+	if t == nil || t.run.ScheduleID != "" {
 		return
 	}
 	if t.proactive() {
@@ -146,7 +104,10 @@ func (p *assistant) commitDecision(ctx context.Context, t *task, base memoryFile
 	}
 	m := reply.history(base)
 	m.Entries = append(slices.Clone(m.Entries), current.Entries[len(base.Entries):]...)
-	m.Seen, m.Latest, m.Revision = base.Latest, current.Latest, newID()
+	m.Version, m.Latest, m.Revision = 2, current.Latest, newID()
+	if t.run.ScheduleID == "" {
+		m.Seen = base.Latest
+	}
 	m.BotID = current.BotID
 	// Only direct media may leave reusable marks, never tokens or payloads.
 	if slices.ContainsFunc(reply.Entry.User, func(part memoryPart) bool { return part.Type == "image" }) {

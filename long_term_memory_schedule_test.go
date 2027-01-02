@@ -101,7 +101,7 @@ func TestLongTermMemoryScheduleRetryAndRestart(t *testing.T) {
 					if msg, _ := res["error"].(string); msg == "" {
 						t.Errorf("prior-attempt edit was not rejected: %v", res)
 					}
-					return modelText("已保留首次修改"), nil
+					return modelText("[SAY]\n已保留首次修改"), nil
 				default:
 					t.Errorf("unexpected model request %d", models.Load())
 					return nil, fmt.Errorf("unexpected model request")
@@ -162,7 +162,7 @@ func TestLongTermMemoryRevokePending(t *testing.T) {
 		return sdk.SendResult{}, &sdk.Error{Kind: sdk.Unavailable}
 	}}
 	p, clock, plan := newScheduleTest(t, h, func(*http.Request) (*http.Response, error) {
-		return modelText("待发答复"), nil
+		return modelText("[SAY]\n待发答复"), nil
 	}, scheduleForm{Remaining: 2})
 	grant := func(f *configForm) { f.Groups[0].Tools = "manage_schedule,long_term_memory" }
 	configureTest(t, p, grant)
@@ -201,14 +201,14 @@ func TestLongTermMemoryScheduleNextDue(t *testing.T) {
 			if res := results["edit-1"]; res["status"] != "ok" {
 				t.Errorf("first due edit = %v", res)
 			}
-			return modelText("第一次"), nil
+			return modelText("[SAY]\n第一次"), nil
 		case 3:
 			return deepSeekMemoryCalls(memoryToolCall("edit-2", `{"action":"edit","old_text":"阶段二","new_text":"阶段三"}`)), nil
 		case 4:
 			if res := longTermScheduleResults(t, r)["edit-2"]; res["status"] != "ok" {
 				t.Errorf("next due edit = %v", res)
 			}
-			return modelText("第二次"), nil
+			return modelText("[SAY]\n第二次"), nil
 		default:
 			t.Errorf("unexpected model request %d", models.Load())
 			return nil, fmt.Errorf("unexpected model request")
@@ -283,7 +283,7 @@ func TestLongTermMemoryPendingAdminEditExpiresRead(t *testing.T) {
 				t.Errorf("read result = %v", res)
 			}
 			readRevision.Store(rev)
-			return modelText("已改为周六晚八点。"), nil
+			return modelText("[SAY]\n已改为周六晚八点。"), nil
 		default:
 			t.Errorf("unexpected model request %d", models.Load())
 			return nil, fmt.Errorf("unexpected model request")

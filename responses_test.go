@@ -236,6 +236,9 @@ func TestResponsesScheduledRoutingAndConnection(t *testing.T) {
 			t.Error("wrong model or permissions", string(b))
 		}
 		requests.Add(1)
+		if bytes.Contains(b, []byte("scheduled_task/")) {
+			return responseText("[SAY]\nOK"), nil
+		}
 		return responseText("OK"), nil
 	}, scheduleForm{Remaining: 1})
 	c := configureTest(t, p, func(f *configForm) {
@@ -294,7 +297,7 @@ func TestRetryCanceledOnProfileSwitch(t *testing.T) {
 	}}
 	p, clock, s := newScheduleTest(t, h, func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
-		return modelText("pending"), nil
+		return modelText("[SAY]\npending"), nil
 	}, scheduleForm{Remaining: 1})
 	clock.advance(p, 60)
 	until(t, func() bool { return pendingTry(p, s.ID, 1) })

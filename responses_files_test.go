@@ -203,7 +203,7 @@ func TestScheduledResponsesCodeInterpreter(t *testing.T) {
 			return generatedFileResponse(t, r), nil
 		}
 		posts.Add(1)
-		return jsonResponse(`{"status":"completed","output":[` + codeItem + "," + artifactMessage("[表格](sandbox:/mnt/data/a.csv)", "cfile_1") + "]}"), nil
+		return jsonResponse(`{"status":"completed","output":[` + codeItem + "," + artifactMessage("[SAY]\n[表格](sandbox:/mnt/data/a.csv)", "cfile_1") + "]}"), nil
 	}
 	p, clock, s := newScheduleTest(t, h, tr, scheduleForm{Remaining: 1})
 	configureTest(t, p, func(f *configForm) {

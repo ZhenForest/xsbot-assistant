@@ -285,7 +285,7 @@ func (p *assistant) scheduleView(s schedule, now time.Time) scheduleForm {
 	}
 	row.Summary = fmt.Sprintf("已触发 %d 次 · 剩余 %s", stat.Count, left)
 	if stat.Status != "" {
-		labels := map[string]string{"claimed": "排队中", "running": "执行中", "sending": "发送中", "retry_wait": "等待重试", "sent": "已发送", "send_unknown": "发送结果不确定", "failed": "已失败", "canceled": "已取消", "interrupted": "执行中断", "skipped": "已跳过"}
+		labels := map[string]string{"claimed": "排队中", "running": "执行中", "sending": "发送中", "retry_wait": "等待重试", "sent": "已发送", "silent": "已沉默", "send_unknown": "发送结果不确定", "failed": "已失败", "canceled": "已取消", "interrupted": "执行中断", "skipped": "已跳过"}
 		row.Summary += " · " + firstNonempty(labels[stat.Status], stat.Status)
 	}
 	if !s.Enabled {

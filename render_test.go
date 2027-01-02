@@ -106,7 +106,7 @@ func TestScheduledRender(t *testing.T) {
 	var now atomic.Int64
 	now.Store(slot.Add(-time.Minute).UnixNano())
 	h := &fakeHost{dir: t.TempDir(), render: func(context.Context, sdk.RenderRequest) ([]byte, error) { return []byte("pic"), nil }}
-	p := pluginForTest(t, h, func() time.Time { return time.Unix(0, now.Load()).UTC() }, func(*http.Request) (*http.Response, error) { return modelText("[RENDER]\n# 早安"), nil })
+	p := pluginForTest(t, h, func() time.Time { return time.Unix(0, now.Load()).UTC() }, func(*http.Request) (*http.Response, error) { return modelText("[SAY]\n[RENDER]\n# 早安"), nil })
 	c := configureTest(t, p, func(f *configForm) {
 		f.Models[0].ModelKey = "mock"
 		f.Groups = []groupSettings{{ID: "103", AllowRender: true}}

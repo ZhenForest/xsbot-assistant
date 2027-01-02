@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestImageScheduleRetry(t *testing.T) {
 				if !bytes.Contains(data, []byte(`"type":"image_generation"`)) {
 					t.Error("missing scheduled tool")
 				}
-				return jsonResponse(`{"status":"completed","output":[` + item + "," + finalItem + "]}"), nil
+				return jsonResponse(`{"status":"completed","output":[` + item + "," + strings.Replace(finalItem, "最终回答", "[SAY]\\n最终回答", 1) + "]}"), nil
 			}
 			p, clock, s := newScheduleTest(t, h, tr, scheduleForm{Remaining: 1})
 			configureTest(t, p, func(f *configForm) {

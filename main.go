@@ -17,7 +17,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.10.3",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.10.4",
 	Description: "群聊、图文回复、文件生成、工具调用与定时群消息",
 }
 
@@ -33,7 +33,6 @@ type task struct {
 	incomingID       string
 	requested        bool
 	botID            string
-	quote            *quoteTarget
 	protected        map[string]bool
 	run              runRecord
 	target           sdk.Target

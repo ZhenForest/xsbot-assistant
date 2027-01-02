@@ -148,7 +148,10 @@ func TestScheduleSendRetryOrUnknown(t *testing.T) {
 				}
 				return sdk.SendResult{Ref: sdk.MessageRef{Target: target, ID: 2}, ConfirmedAt: time.Now()}, nil
 			}
-			p, clock, s := newScheduleTest(t, h, func(*http.Request) (*http.Response, error) { models.Add(1); return modelText("cached answer"), nil }, scheduleForm{Remaining: 1, AutoDelete: true})
+			p, clock, s := newScheduleTest(t, h, func(*http.Request) (*http.Response, error) {
+				models.Add(1)
+				return modelText("[SAY]\ncached answer"), nil
+			}, scheduleForm{Remaining: 1, AutoDelete: true})
 			clock.advance(p, 60)
 			want := int32(1)
 			if kind == sdk.Unavailable {
@@ -269,7 +272,7 @@ func TestScheduleRetryMemory(t *testing.T) {
 				if models.Add(1) == 1 {
 					return modelText("compressed"), nil
 				}
-				return jsonResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"answer","reasoning_content":"trace"}}]}`), nil
+				return jsonResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"[SAY]\nanswer","reasoning_content":"trace"}}]}`), nil
 			}
 			p, clock, s := newScheduleTest(t, h, tr, scheduleForm{Remaining: 1})
 			cfg := configureTest(t, p, func(f *configForm) {
@@ -402,7 +405,7 @@ func TestScheduledToolCanDisableItself(t *testing.T) {
 			args := fmt.Sprintf(`{"action":"disable","id":%q}`, id.Load())
 			return jsonResponse(fmt.Sprintf(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"stop","type":"function","function":{"name":"manage_schedule","arguments":%q}}]}}]}`, args)), nil
 		}
-		return modelText("done"), nil
+		return modelText("[SAY]\ndone"), nil
 	}, scheduleForm{Remaining: -1})
 	id.Store(s.ID)
 	clock.advance(p, 60)
@@ -423,7 +426,7 @@ func TestSchedulePreviewAndCatchUp(t *testing.T) {
 	}
 	closeTestPlugin(t, p)
 	clock.seconds.Add(625)
-	p = pluginForTest(t, h, clock.now, func(*http.Request) (*http.Response, error) { return modelText("caught up"), nil })
+	p = pluginForTest(t, h, clock.now, func(*http.Request) (*http.Response, error) { return modelText("[SAY]\ncaught up"), nil })
 	until(t, func() bool { return len(h.messages()) == 1 && !p.busySchedule(s.ID) })
 	p.stateMu.Lock()
 	stat := p.progress[s.ID]
@@ -450,7 +453,7 @@ func TestScheduleOverlapAndStaleFormBalance(t *testing.T) {
 				return nil, r.Context().Err()
 			}
 		}
-		return modelText("ok"), nil
+		return modelText("[SAY]\nok"), nil
 	}, scheduleForm{Remaining: 2})
 	ctx := context.Background()
 	view, _ := p.Configuration(ctx)
@@ -497,7 +500,7 @@ func TestScheduleRetryAfterToolMutation(t *testing.T) {
 		if !strings.Contains(string(body), "先前已完成定时任务变更") {
 			t.Error("retry returned a stale success instead of reporting the prior write")
 		}
-		return modelText("child added"), nil
+		return modelText("[SAY]\nchild added"), nil
 	}
 	p, clock, s := newScheduleTest(t, h, tr, scheduleForm{Remaining: 1})
 	clock.advance(p, 60)
@@ -514,7 +517,7 @@ func TestScheduleRetryAfterToolMutation(t *testing.T) {
 
 func TestScheduleRevokeWhileWaiting(t *testing.T) {
 	h := &fakeHost{dir: t.TempDir(), send: func(sdk.Target) (sdk.SendResult, error) { return sdk.SendResult{}, &sdk.Error{Kind: sdk.Unavailable} }}
-	p, clock, s := newScheduleTest(t, h, func(*http.Request) (*http.Response, error) { return modelText("cached"), nil }, scheduleForm{Remaining: 1})
+	p, clock, s := newScheduleTest(t, h, func(*http.Request) (*http.Response, error) { return modelText("[SAY]\ncached"), nil }, scheduleForm{Remaining: 1})
 	clock.advance(p, 60)
 	until(t, func() bool { return pendingTry(p, s.ID, 1) })
 	configureTest(t, p, func(f *configForm) { f.Groups[0].Tools = "" })
@@ -553,5 +556,32 @@ func TestCalendarLegacyAndDST(t *testing.T) {
 		if first.Hour() != 5 || cal.Next(first).Day() != 8 {
 			t.Fatal("repeated minute", first, cal.Next(first))
 		}
+	}
+}
+
+func TestScheduledSilencePreservesUnread(t *testing.T) {
+	h := &fakeHost{dir: t.TempDir()}
+	var calls atomic.Int32
+	p, clock, plan := newScheduleTest(t, h, func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		for _, want := range []string{"【群聊发言决定】", "[新消息]", "未读来信", "scheduled_task/"} {
+			if !strings.Contains(string(raw), want) {
+				t.Errorf("missing %s", want)
+			}
+		}
+		return modelText("[PASS]\n今天不需要提醒"), nil
+	}, scheduleForm{Remaining: 1})
+	deliverTest(t, p, ordinary(-73, "未读来信"))
+	waitHistory(t, p, 1)
+	clock.advance(p, 60)
+	until(t, func() bool { return stoppedPlan(p, plan.ID) })
+	m := waitHistory(t, p, 2)
+	if m.Seen != 0 || m.Latest != 1 || m.Entries[1].Kind != "silent" || m.Entries[1].Reason != "今天不需要提醒" {
+		t.Fatal(m)
+	}
+	r := terminalRun(t, p, "103", m.Entries[1].ID)
+	if r.Status != "silent" || calls.Load() != 1 || len(h.messages()) != 0 {
+		t.Fatal(r, calls.Load(), h.messages())
 	}
 }

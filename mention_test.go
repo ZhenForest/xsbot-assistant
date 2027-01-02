@@ -126,7 +126,7 @@ func TestResponsesScheduledMentionRetry(t *testing.T) {
 		if !strings.Contains(string(raw), "[AT ") {
 			t.Error("missing mention instructions")
 		}
-		return responseText("[AT 123]早安"), nil
+		return responseText("[SAY]\n[AT 123]早安"), nil
 	}, scheduleForm{Remaining: 1})
 	configureTest(t, p, func(f *configForm) {
 		f.Models = append(f.Models, relayProfile())

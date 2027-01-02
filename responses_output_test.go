@@ -90,7 +90,10 @@ func TestResponsesScheduledProgressRetry(t *testing.T) {
 	}
 	p, clock, s := newScheduleTest(t, h, func(*http.Request) (*http.Response, error) {
 		calls.Add(1)
-		return jsonResponse(progressEvent + completedEvent), nil
+		if calls.Load() == 1 {
+			return jsonResponse(progressEvent + completedEvent), nil
+		}
+		return jsonResponse(progressEvent + chatCompletedEvent), nil
 	}, scheduleForm{Remaining: 1})
 	c := configureTest(t, p, func(f *configForm) {
 		f.Models = append(f.Models, relayProfile())

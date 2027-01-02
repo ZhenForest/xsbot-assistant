@@ -110,8 +110,8 @@ func TestLongTermMemoryOutlineAfterCurrentMessage(t *testing.T) {
 			third := turn(3, "2 周末")
 			if !bytes.Contains(packet(second), []byte("隐含正文")) || len(third) != len(second)+2 ||
 				!reflect.DeepEqual(second[:len(second)-2], third[:len(second)-2]) ||
-				!bytes.Contains(third[len(second)-2], []byte("[消息 3]")) || bytes.Contains(third[len(second)-2], []byte("本次找你的消息")) {
-				t.Fatal("prior history changed or the previous request was not numbered")
+				bytes.Contains(packet(third), []byte("[消息 ")) || bytes.Contains(third[len(second)-2], []byte("本次找你的消息")) {
+				t.Fatal("prior history changed or contains transient labels")
 			}
 			saveLongTermTest(t, p, original+"已改")
 			body := turn(4, "2 周末")

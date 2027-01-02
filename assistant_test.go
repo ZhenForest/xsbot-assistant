@@ -439,7 +439,7 @@ func TestScheduledMessageUsesSharedQueueToolsAndMemory(t *testing.T) {
 			if !strings.Contains(string(body), `"tool_call_id":"scheduled-call"`) || !strings.Contains(string(body), "tool result") {
 				t.Errorf("scheduled tool exchange = %s", body)
 			}
-			return modelText(answer), nil
+			return modelText("[SAY]\n" + answer), nil
 		case 4:
 			for _, value := range []string{"scheduled_task/" + taskID.Load().(string), stamp, prompt, answer, "tool result"} {
 				if !strings.Contains(string(body), value) {

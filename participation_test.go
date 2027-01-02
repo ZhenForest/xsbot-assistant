@@ -42,7 +42,7 @@ func TestHistoryImageExpiryAcrossTriggers(t *testing.T) {
 	p := &assistant{now: func() time.Time { return now }, images: make(map[imageKey]uploadedImage)}
 	g := groupSettings{ID: "103", Tools: longTermMemoryToolName + "," + scheduleToolName, AllowAttachments: true}
 	history := memoryFile{Version: 2, Summary: "摘要", Entries: []memoryEntry{
-		{Kind: "incoming", MessageID: "1", User: []memoryPart{{Type: "text", Text: "照片"}, {Type: "image", Mark: "photo"}}},
+		{Kind: "incoming", MessageID: "1", Seq: 1, User: []memoryPart{{Type: "text", Text: "照片"}, {Type: "image", Mark: "photo"}}},
 	}}
 	cfg := defaultConfig()
 	for _, profile := range []modelProfile{cfg.modelProfile, relayProfile()} {
@@ -51,8 +51,11 @@ func TestHistoryImageExpiryAcrossTriggers(t *testing.T) {
 		p.cacheImage(imageKey{g.ID, "photo"}, uploadedImage{Value: "cached-photo", Expires: expires, Provider: imageProvider(profile)})
 		for _, want := range []string{"cached-photo", "[历史图片不可用]"} {
 			var prefix string
-			for _, trigger := range []string{"mention", "reply", "proactive"} {
+			for _, trigger := range []string{"mention", "reply", "proactive", "scheduled"} {
 				job := &task{config: &cfg, run: runRecord{Group: g.ID, Trigger: trigger}}
+				if trigger == "scheduled" {
+					job.run.Trigger, job.run.ScheduleID = "", "plan"
+				}
 				c := chatConversation(job, g, history, []memoryPart{{Type: "text", Text: "本轮"}})
 				// Compare the serialized system, summary and first historical message.
 				var items any
@@ -127,21 +130,9 @@ func TestOrdinaryInboxAndRestart(t *testing.T) {
 	}
 }
 
-type historyLookup struct {
-	sdk.Host
-	original sdk.Message
-}
-
-func (h historyLookup) GetMessage(_ context.Context, ref sdk.MessageRef) (sdk.Message, error) {
-	if ref != h.original.Ref {
-		return sdk.Message{}, errors.New("expired")
-	}
-	return h.original, nil
-}
-
-func TestReviewSnapshotAndQuotedRender(t *testing.T) {
+func TestProactiveViewRendersWithoutQuote(t *testing.T) {
 	first := ordinary(-73, "早上好")
-	h := &fakeHost{dir: t.TempDir(), Host: historyLookup{original: first}}
+	h := &fakeHost{dir: t.TempDir()}
 	h.render = func(_ context.Context, r sdk.RenderRequest) ([]byte, error) {
 		if strings.Contains(r.HTML, "[SAY") || strings.Contains(r.HTML, "[RENDER]") || !strings.Contains(r.HTML, "$x^2$") || !strings.Contains(r.HTML, "# 标题") {
 			t.Error("wrong rendered markup")
@@ -155,8 +146,8 @@ func TestReviewSnapshotAndQuotedRender(t *testing.T) {
 		b, _ := io.ReadAll(req.Body)
 		switch calls.Add(1) {
 		case 1:
-			if strings.Count(string(b), "早上好") != 1 || !strings.Contains(string(b), "[消息 1]") {
-				t.Errorf("missing numbered input %s", b)
+			if strings.Count(string(b), "早上好") != 1 || strings.Contains(string(b), "[消息 ") {
+				t.Errorf("missing unnumbered history %s", b)
 			}
 			close(reading)
 			select {
@@ -164,7 +155,7 @@ func TestReviewSnapshotAndQuotedRender(t *testing.T) {
 			case <-req.Context().Done():
 				return nil, req.Context().Err()
 			}
-			return modelText("[SAY 1]\n[RENDER]\n# 标题\n$x^2$"), nil
+			return modelText("[SAY]\n[RENDER]\n# 标题\n$x^2$"), nil
 		case 2:
 			if !strings.Contains(string(b), "后来消息") || !strings.Contains(string(b), "我已发言") {
 				t.Error("missing follow up", string(b))
@@ -191,11 +182,11 @@ func TestReviewSnapshotAndQuotedRender(t *testing.T) {
 	waitHistory(t, p, 2)
 	close(release)
 	m := waitHistory(t, p, 3)
-	if m.Seen != 1 || m.Latest != 2 || m.Entries[2].ReplyTo != "-73" || m.Entries[2].Author != "202" {
+	if m.Seen != 1 || m.Latest != 2 || m.Entries[2].ReplyTo != "" || m.Entries[2].Author != "202" {
 		t.Fatal(m)
 	}
 	sent := h.messages()
-	if len(sent) != 1 || len(sent[0]) != 2 || *sent[0][0].Ref != first.Ref || sent[0][1].Kind != sdk.Image {
+	if len(sent) != 1 || len(sent[0]) != 1 || sent[0][0].Kind != sdk.Image {
 		t.Fatal(sent)
 	}
 	clock.advance(p, 5*60)
@@ -258,7 +249,7 @@ func TestProgressThenPassAndBadDecision(t *testing.T) {
 		if calls.Add(1) == 1 {
 			return jsonResponse(progressEvent + strings.ReplaceAll(completedEvent, "最终回答", "[PASS]\\n没有补充")), nil
 		}
-		return responseText("[SAY 999]\n越界"), nil
+		return responseText("[SAY 1]\n不能指定引用"), nil
 	})
 	configureTest(t, p, func(f *configForm) {
 		f.Models = append(f.Models, relayProfile())
@@ -367,17 +358,5 @@ func TestSilenceCommitsSummaryAndKeepsReasonPrivate(t *testing.T) {
 	got := waitHistory(t, p, 4)
 	if summaries.Load() != 1 || len(h.messages()) != 0 || got.Summary != "旧消息摘要" || got.Seen != 3 || got.Entries[0].Seq != 2 {
 		t.Fatal(got)
-	}
-}
-
-func TestUnavailableHistoryQuoteDoesNotSend(t *testing.T) {
-	h := &fakeHost{dir: t.TempDir(), Host: historyLookup{}}
-	p := pluginForTest(t, h, nil, func(*http.Request) (*http.Response, error) { return modelText("[SAY 1]\n不能脱离上下文"), nil })
-	configureTest(t, p, func(f *configForm) { f.Models[0].ModelKey = "test"; f.Groups = []groupSettings{{ID: "103"}} })
-	deliverTest(t, p, ordinary(-9, "旧话题"))
-	r := webTurn(t, p, 23)
-	got := waitHistory(t, p, 2)
-	if r.Reason != "quote_unavailable" || len(h.messages()) != 0 || got.Seen != 2 || len(got.Entries) != 2 {
-		t.Fatal(r, got)
 	}
 }

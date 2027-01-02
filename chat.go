@@ -254,17 +254,13 @@ func (p *assistant) runChat(ctx context.Context, t *task) {
 			t.run.LegacyAnswer = ""
 		}
 	}
-	if t.run.Trigger != "" {
+	if t.run.ScheduleID == "" || t.run.Decision == "pass" {
 		if err := p.commitDecision(ctx, t, m, reply); err != nil {
 			p.finishError(t, ctx, "decision", err)
 			return
 		}
 		if t.run.Decision == "pass" {
 			p.finish(t, "silent", "")
-			return
-		}
-		if t.quote != nil && !p.checkQuote(ctx, *t.quote) {
-			p.finish(t, "failed", "quote_unavailable")
 			return
 		}
 	}
@@ -343,35 +339,25 @@ func (p *assistant) prepareReply(ctx context.Context, t *task, g groupSettings, 
 	}
 	entry.Reasoning = reply.reasoning
 	pending := newPendingReply(entry, m, history)
-	if t.run.Trigger != "" {
-		d, err := parseDecision(reply.content, len(c.refs))
-		if err != nil {
-			return nil, "decision", err
-		}
-		if d.pass {
-			pending.Entry.Reason = d.reason
-			t.run.Decision = "pass"
-			return pending, "", nil
-		}
-		if d.quote != 0 {
-			t.quote = &c.refs[d.quote-1]
-		}
-		reply.content = d.content
+	d, err := parseDecision(reply.content)
+	if err != nil {
+		return nil, "decision", err
 	}
-	if err := pending.setAnswer(reply.content); err != nil {
+	if d.pass {
+		pending.Entry.Reason = d.reason
+		t.run.Decision = "pass"
+		return pending, "", nil
+	}
+	if err := pending.setAnswer(d.content); err != nil {
 		return nil, "model", err
 	}
-	if t.run.Trigger != "" {
-		if len(pending.media) > 0 && pending.media[0].File != nil {
-			t.ref = sdk.MessageRef{}
-		} else if t.quote != nil {
-			t.ref = t.quote.ref
-		}
-		if t.ref.ID != 0 {
-			t.run.QuoteID = decimal(t.ref.ID)
-		}
-		t.run.Decision = "say"
+	if len(pending.media) > 0 && pending.media[0].File != nil {
+		t.ref = sdk.MessageRef{}
 	}
+	if t.ref.ID != 0 {
+		t.run.QuoteID = decimal(t.ref.ID)
+	}
+	t.run.Decision = "say"
 	return pending, "", nil
 }
 
