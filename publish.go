@@ -157,8 +157,15 @@ func (p *assistant) commitSend(t *task, index int, result sdk.SendResult, memory
 			if err := p.putRun(t.run); err != nil {
 				return err
 			}
-			if t.run.Decision == "say" && memory != nil && p.checkTask(context.Background(), t) == nil {
-				return memory(item.Confirmed)
+			// Only chat records a visible prefix. A later confirmation can
+			// rebuild the whole prefix even if this memory write failed.
+			if t.run.Trigger != "" && memory != nil && p.checkTask(context.Background(), t) == nil {
+				if err := memory(item.Confirmed); err != nil {
+					t.run.Memory = "memory_failed"
+					p.host.Log("WARN", "memory_write_failed "+t.run.ID)
+				} else {
+					t.run.Memory = "memory_committed"
+				}
 			}
 			return nil
 		}

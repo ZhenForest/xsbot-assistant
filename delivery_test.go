@@ -119,6 +119,63 @@ func TestFileAnswerDelivery(t *testing.T) {
 	}
 }
 
+func TestChatDeliveryAfterMemoryFailure(t *testing.T) {
+	for _, mode := range []string{"persistent", "recovered", "send_failure"} {
+		t.Run(mode, func(t *testing.T) {
+			h := &fakeHost{dir: t.TempDir()}
+			p := pluginForTest(t, h, nil, nil)
+			c := configureTest(t, p, func(f *configForm) { f.Groups = []groupSettings{{ID: "103"}} })
+			deliverTest(t, p, ordinary(17, "question"))
+			m := waitHistory(t, p, 1)
+			job, reply := fileTask(t, p, c, answerContent{{Text: "正文"}, fileBlock("附件.txt", "data")})
+			job.run.Trigger, job.run.Decision = "mention", "say"
+			// Block only the memory backup. The delivery ledger remains writable.
+			backup := p.memoryPath(job.target) + ".bak"
+			if err := os.Mkdir(backup, 0700); err != nil {
+				t.Fatal(err)
+			}
+			h.send = func(target sdk.Target) (sdk.SendResult, error) {
+				n := len(h.messages())
+				if n == 2 {
+					switch mode {
+					case "recovered":
+						if err := os.Remove(backup); err != nil {
+							t.Fatal(err)
+						}
+					case "send_failure":
+						return sdk.SendResult{}, &sdk.Error{Kind: sdk.Unavailable}
+					}
+				}
+				return sdk.SendResult{Ref: sdk.MessageRef{Target: target, ID: int64(n)}, ConfirmedAt: p.now()}, nil
+			}
+			p.deliverAnswer(t.Context(), job, c.Groups[0], m, reply)
+			if len(h.messages()) != 2 {
+				t.Fatal("memory failure interrupted delivery", job.run)
+			}
+			run := terminalRun(t, p, "103", job.run.ID)
+			got, _, err := p.readMemory(job.target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "persistent":
+				if run.Status != "sent" || run.confirmedCount() != 2 || run.Memory != "memory_failed" || run.Reason != "memory_write_failed" || len(got.Entries) != 1 {
+					t.Fatal(run, got)
+				}
+			case "recovered":
+				if run.Status != "sent" || run.Memory != "memory_committed" || len(got.Entries) != 2 ||
+					got.Entries[1].Assistant != reply.Entry.Assistant || got.Entries[1].MessageID != "1" || strings.Join(got.Entries[1].FileIDs, ",") != "2" {
+					t.Fatal(run, got)
+				}
+			case "send_failure":
+				if run.Status != "send_unavailable" || run.confirmedCount() != 1 || run.Memory != "memory_failed" || len(got.Entries) != 1 {
+					t.Fatal(run, got)
+				}
+			}
+		})
+	}
+}
+
 func scheduledFileTask(t *testing.T, h *fakeHost) (*assistant, *scheduleClock, *task, *pendingReply) {
 	t.Helper()
 	p, clock, _ := newScheduleTest(t, h, func(*http.Request) (*http.Response, error) {
@@ -135,10 +192,35 @@ func scheduledFileTask(t *testing.T, h *fakeHost) (*assistant, *scheduleClock, *
 	job.ref = sdk.MessageRef{}
 	job.scheduleRevision = s.Revision
 	r := &job.run
+	r.Decision = "say"
 	r.Origin, r.ScheduleID, r.ScheduleRev, r.Slot, r.Try = "scheduled", s.ID, s.Revision, clock.now(), 1
 	r.PlanGeneration, r.PlanTools, r.PlanProfile = new(uint64), c.Groups[0].Tools, job.config.historyProvider()
 	r.Pending = reply
 	return p, clock, job, reply
+}
+
+func TestScheduledFileMemoryAfterLastConfirmation(t *testing.T) {
+	h := &fakeHost{dir: t.TempDir()}
+	p, _, job, reply := scheduledFileTask(t, h)
+	deliverTest(t, p, ordinary(17, "question"))
+	m := waitHistory(t, p, 1)
+	h.send = func(target sdk.Target) (sdk.SendResult, error) {
+		got, _, err := p.readMemory(target)
+		if err != nil || got.Revision != m.Revision {
+			t.Fatal("scheduled reply committed before final confirmation", err, got)
+		}
+		return sdk.SendResult{Ref: sdk.MessageRef{Target: target, ID: int64(len(h.messages()))}, ConfirmedAt: p.now()}, nil
+	}
+	p.deliverAnswer(t.Context(), job, job.config.Groups[0], m, reply)
+	got, _, err := p.readMemory(job.target)
+	if err != nil || len(got.Entries) != 2 {
+		t.Fatal(err, got)
+	}
+	entry := got.Entries[1]
+	if entry.Assistant != reply.Entry.Assistant || entry.MessageID != "1" || strings.Join(entry.FileIDs, ",") != "2,3,4" ||
+		!entry.Confirmed.Equal(job.run.Deliveries[3].Confirmed) {
+		t.Fatal(entry, job.run)
+	}
 }
 
 func TestScheduledFileDelivery(t *testing.T) {
