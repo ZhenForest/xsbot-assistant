@@ -69,7 +69,7 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 		field("knowledge", "群背景", "textarea", "补充群内常用信息，聊天和定时任务共用。"),
 		field(webSearchToolName, "网页搜索", "checkbox", "DeepSeek 使用独立 Search。GPT 此项同时授权搜索、打开页面和页内查找。"),
 		field(webFetchToolName, "独立网页读取", "checkbox", "仅 DeepSeek 使用独立 Fetch。GPT 忽略此项。"),
-		field(weatherToolName, "逐日天气", "checkbox", "查询中国大陆城市或区县未来七天内的天气。"),
+		field(weatherToolName, "逐日天气", "checkbox", "通过 UAPI 查询中国大陆城市或区县从今天起七天内的天气。"),
 		field(longTermMemoryToolName, "长期记忆", "checkbox", "允许助手在群聊和定时任务中查阅、更新本群共用的 Markdown 文档。每轮提供目录，正文按需读取。修改成功后立即保存。"),
 		field(scheduleToolName, "定时任务管理", "checkbox", "允许全体群成员和定时任务通过 AI 查看、创建、编辑、启停和删除本群所有任务。"),
 		field(imageGenerationToolName, "图片生成与编辑", "checkbox", "仅 GPT，默认关闭。开启后群聊和定时任务均可按需生图，可能额外计费。编辑原图需要开启图片理解。"),
@@ -81,7 +81,6 @@ func (p *assistant) Configuration(ctx context.Context) (sdk.Configuration, error
 		Revision: c.Revision, Values: string(val),
 		Fields: []sdk.ConfigurationField{
 			models,
-			field("weather_sources", "群聊天气来源顺序", "text", "用逗号分隔，默认 uapi,open-meteo。填 uapi 可仅使用 UAPI。"),
 			field("weather_uapi_key", "UAPI 凭据（可选）", "password", keyHint(c.WeatherKey)),
 			field("clear_weather_uapi_key", "清除 UAPI 凭据", "checkbox", ""),
 			field("max_tokens", "最大生成 Token", "number", "64—65536，每次模型请求的生成上限。"),

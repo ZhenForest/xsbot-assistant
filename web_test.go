@@ -82,6 +82,7 @@ func TestToolPromptPermissions(t *testing.T) {
 					"web_search":      slices.Contains(enabled, webSearchToolName),
 					"web_fetch":       fetch,
 					"逐日天气":            slices.Contains(enabled, weatherToolName),
+					"仅使用 UAPI":        slices.Contains(enabled, weatherToolName),
 					"manage_schedule": slices.Contains(enabled, scheduleToolName),
 				} {
 					if strings.Contains(system, text) != want {

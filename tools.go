@@ -48,7 +48,7 @@ func (p *assistant) registerTool(t registeredTool) {
 		strings.Contains(t.spec.Name, ".") || t.spec.Description == "" ||
 		sdk.DecodeConfiguration(t.spec.Schema, &schema) != nil || string(schema["type"]) != `"object"` ||
 		(!t.readOnly && t.spec.Name != scheduleToolName && t.spec.Name != longTermMemoryToolName) ||
-		t.timeout <= 0 || t.timeout > 15*time.Second || t.resultLimit <= 0 || t.resultLimit > 8<<10 ||
+		t.timeout <= 0 || t.timeout > 20*time.Second || t.resultLimit <= 0 || t.resultLimit > 8<<10 ||
 		t.checkArguments == nil || t.checkResult == nil || t.execute == nil {
 		panic("invalid tool registration")
 	}
@@ -148,7 +148,7 @@ func toolPrompt(c *config, allowed []string) string {
 		capabilities = append(capabilities, "可用 web_fetch 读取对话中的公开网址或本轮工具返回的来源 ID 对应的网页。")
 	}
 	if slices.Contains(allowed, weatherToolName) {
-		capabilities = append(capabilities, "可以查询中国大陆城市或区县从今天起七天内的逐日天气。")
+		capabilities = append(capabilities, "查询中国大陆城市或区县从今天起七天内的逐日天气，优先使用 get_weather。该工具仅使用 UAPI，无法切换来源。未查到的地点或日期请如实说明，不要猜测预报。")
 	}
 	if len(capabilities) == 0 {
 		return ""

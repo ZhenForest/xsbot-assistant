@@ -21,6 +21,9 @@ const forecastUAPIFixture = `{
   "forecast":[{"date":"2026-11-25","temp_max":15,"temp_min":4,"weather_day":"多云","weather_night":"多云"}]
 }`
 
+const districtUAPIFixture = `{"total":1,"results":[` +
+	`{"level":"district","country_code":"CN","province":"江苏省","city":"南京市","district":"鼓楼区","adcode":"320106"}]}`
+
 func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 	host := &fakeHost{dir: t.TempDir()}
 	var dataRequests atomic.Int32
@@ -44,8 +47,8 @@ func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 				return nil, fmt.Errorf("invalid model request: %s", body)
 			}
 			system, _ := payload.Messages[0].Content.(string)
-			if payload.Messages[0].Role != "system" || !strings.Contains(system, persona) || strings.Contains(system, weatherToolName) {
-				t.Errorf("expected group persona without weather-specific system instructions: %q", system)
+			if payload.Messages[0].Role != "system" || !strings.Contains(system, persona) || !strings.Contains(system, weatherToolName) || !strings.Contains(system, "仅使用 UAPI") {
+				t.Errorf("expected group persona with UAPI weather system instructions: %q", system)
 			}
 			last := payload.Messages[len(payload.Messages)-1]
 			text, _ := last.Content.(string)
@@ -77,10 +80,13 @@ func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 			}
 			return jsonResponse(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-weather","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"南京市\",\"district\":\"鼓楼区\",\"date\":\"tomorrow\"}"}}]}}]}`), nil
 		case "uapis.cn":
+			if req.URL.Path != "/api/v1/misc/weather" {
+				return nil, fmt.Errorf("unexpected UAPI path: %s", req.URL.Path)
+			}
 			dataRequests.Add(1)
-			if req.Method != http.MethodGet || req.URL.Path != "/api/v1/misc/weather" ||
-				req.URL.Query().Get("adcode") != "320106" || req.URL.Query().Get("forecast") != "true" ||
-				req.URL.Query().Has("hourly") || req.Header.Get("Authorization") != "Bearer secret-weather-key" {
+			if req.Method != http.MethodGet || req.URL.Query().Get("city") != "南京市鼓楼区" || req.URL.Query().Has("adcode") ||
+				req.URL.Query().Get("forecast") != "true" || req.URL.Query().Get("lang") != "zh" ||
+				req.Header.Get("Authorization") != "Bearer secret-weather-key" {
 				t.Errorf("wrong weather request: %s %s", req.Method, req.URL)
 			}
 			return jsonResponse(forecastUAPIFixture), nil
@@ -101,7 +107,7 @@ func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 		i := int64(60 + index)
 		deliverTest(t, p, groupMessage(i, question))
 		r := terminalRun(t, p, key, stableID(fmt.Sprintf("chat:group-103:%d", i)))
-		wantWeatherRequests := int(61 - i)
+		wantWeatherRequests := []int{1, 0}[index]
 		if r.Status != "sent" || r.Usage.Model != 2 || r.Usage.Tools != 1 || r.Usage.Weather != wantWeatherRequests {
 			t.Fatalf("unexpected weather run: %#v", r)
 		}
@@ -113,7 +119,8 @@ func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 	}
 	sent := host.messages()
 	if len(sent) != 3 || dataRequests.Load() != 1 {
-		t.Fatalf("expected three replies and one upstream lookup: %d, %d", len(sent), dataRequests.Load())
+		t.Fatalf("expected three replies, one forecast lookup: %d, %d",
+			len(sent), dataRequests.Load())
 	}
 	for i, want := range []string{forecastReply, forecastReply, noLookupReply} {
 		if len(sent[i]) != 2 || sent[i][1].Text != want {
@@ -139,12 +146,11 @@ func TestDailyWeatherUsesSharedToolLoopAndShortCache(t *testing.T) {
 	}
 }
 
-func setupWeatherLookup(t *testing.T, transport transportFunc, sources string) (*assistant, *task) {
+func setupWeatherLookup(t *testing.T, transport transportFunc) (*assistant, *task) {
 	t.Helper()
 	host := &fakeHost{dir: t.TempDir()}
 	p := pluginForTest(t, host, func() time.Time { return forecastTestTime }, transport)
 	cfg := configureTest(t, p, func(f *configForm) {
-		f.WeatherSources = sources
 		f.Groups = []groupSettings{{ID: "103", Tools: "get_weather"}}
 	})
 	return p, &task{config: cfg, run: runRecord{Origin: "chat", Group: "103", Created: forecastTestTime}}
@@ -160,55 +166,117 @@ func lookupFixture(t *testing.T, p *assistant, task *task, input string) forecas
 	return result
 }
 
-func TestDailyWeatherFallbackChecksPlaceDateAndFreshness(t *testing.T) {
+func TestDailyWeatherResolvesOnlyUnconfirmedNames(t *testing.T) {
+	const input = `{"province":"江苏","city":"南京","district":"鼓楼","date":"tomorrow"}`
 	for _, tc := range []struct {
-		name, main, backup string
+		name, first, district, byCode, status string
+		wantRequests                          int
 	}{
-		{name: "wrong district", main: strings.Replace(forecastUAPIFixture, "320106", "350102", 1), backup: "ok"},
-		{name: "old data", main: strings.Replace(forecastUAPIFixture, "2026-11-24 18:55:00", "2026-11-22 18:55:00", 1), backup: "ok"},
-		{name: "relative update time", main: strings.Replace(forecastUAPIFixture, "2026-11-24 18:55:00", "7 分钟前发布", 1), backup: "ok"},
-		{name: "wrong date from both", main: strings.Replace(forecastUAPIFixture, "2026-11-25", "2026-11-26", 1), backup: "wrong_date"},
-		{name: "stale model metadata", main: `{}`, backup: "stale_metadata"},
+		{name: "wrong province", first: strings.Replace(forecastUAPIFixture, "江苏省", "福建省", 1), status: "ok", wantRequests: 3},
+		{name: "wrong city", first: strings.Replace(forecastUAPIFixture, "南京市", "徐州市", 1), status: "ok", wantRequests: 3},
+		{name: "wrong district", first: strings.Replace(forecastUAPIFixture, "鼓楼区", "玄武区", 1), status: "ok", wantRequests: 3},
+		{name: "missing district", first: strings.Replace(forecastUAPIFixture, "鼓楼区", "", 1), status: "ok", wantRequests: 3},
+		{name: "name not found", first: "404", status: "ok", wantRequests: 3},
+		{name: "wrong code after lookup", first: "404", byCode: strings.Replace(forecastUAPIFixture, "320106", "350102", 1), status: "unavailable", wantRequests: 3},
+		{name: "district lookup failed", first: "404", district: `{}`, status: "unavailable", wantRequests: 2},
+		{name: "no candidates", first: "404", district: `{"total":0,"results":[]}`, status: "location_not_found", wantRequests: 2},
+		{name: "old data", first: strings.Replace(forecastUAPIFixture, "2026-11-24 18:55:00", "2026-11-22 18:55:00", 1), status: "unavailable", wantRequests: 1},
+		{name: "relative update", first: strings.Replace(forecastUAPIFixture, "2026-11-24 18:55:00", "7 分钟前发布", 1), status: "unavailable", wantRequests: 1},
+		{name: "wrong date", first: strings.Replace(forecastUAPIFixture, "2026-11-25", "2026-11-26", 1), status: "unavailable", wantRequests: 1},
+		{name: "service failure", first: "503", status: "unavailable", wantRequests: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
 			p, task := setupWeatherLookup(t, func(req *http.Request) (*http.Response, error) {
-				switch req.URL.Host + req.URL.Path {
-				case "uapis.cn/api/v1/misc/weather":
-					return jsonResponse(tc.main), nil
-				case "api.open-meteo.com/data/ecmwf_ifs/static/meta.json":
-					run := forecastTestTime.Add(-12 * time.Hour)
-					if tc.backup == "stale_metadata" {
-						run = run.Add(-48 * time.Hour)
+				calls++
+				q := req.URL.Query()
+				switch {
+				case calls == 1 && req.URL.Path == "/api/v1/misc/weather" && q.Get("city") == "江苏南京鼓楼" && !q.Has("adcode"):
+					res := jsonResponse(tc.first)
+					if tc.first == "404" {
+						res.StatusCode = 404
 					}
-					return jsonResponse(fmt.Sprintf(`{"last_run_initialisation_time":%d,"last_run_availability_time":%d,"data_end_time":%d}`,
-						run.Unix(), run.Add(6*time.Hour).Unix(), forecastTestTime.Add(8*24*time.Hour).Unix())), nil
-				case "api.open-meteo.com/v1/forecast":
-					q := req.URL.Query()
-					if tc.backup == "stale_metadata" || q.Get("timezone") != "Asia/Shanghai" ||
-						q.Get("start_date") != "2026-11-25" || q.Get("end_date") != "2026-11-25" ||
-						q.Get("models") != "ecmwf_ifs" || q.Has("hourly") || q.Has("run") {
-						t.Errorf("unexpected daily model request: %s", req.URL)
+					if tc.first == "503" {
+						res.StatusCode = 503
 					}
-					date := "2026-11-25"
-					if tc.backup == "wrong_date" {
-						date = "2026-11-26"
-					}
-					return jsonResponse(fmt.Sprintf(`{
-						"latitude":32.09139,"longitude":118.69565,"timezone":"Asia/Shanghai","utc_offset_seconds":28800,
-						"daily_units":{"temperature_2m_min":"°C","temperature_2m_max":"°C","precipitation_sum":"mm"},
-						"daily":{"time":[%q],"weather_code":[3],"temperature_2m_max":[13.4],"temperature_2m_min":[2.9],"precipitation_sum":[0]}
-					}`, date)), nil
+					return res, nil
+				case calls == 2 && req.URL.Path == "/api/v1/misc/district" && q.Get("keywords") == "鼓楼" && q.Get("level") == "district":
+					return jsonResponse(firstNonempty(tc.district, districtUAPIFixture)), nil
+				case calls == 3 && req.URL.Path == "/api/v1/misc/weather" && q.Get("adcode") == "320106" && !q.Has("city"):
+					return jsonResponse(firstNonempty(tc.byCode, forecastUAPIFixture)), nil
 				default:
-					return nil, fmt.Errorf("unexpected request %s", req.URL)
+					t.Fatalf("unexpected request %d: %s", calls, req.URL)
+					return nil, nil
 				}
-			}, "uapi,open-meteo")
-			r := lookupFixture(t, p, task, `{"city":"南京","district":"鼓楼","date":"tomorrow"}`)
-			if tc.backup == "ok" {
-				if r.Status != "ok" || r.Data.Source != "open-meteo" || !r.Data.Backup || r.Data.Place.Adcode != "320106" {
-					t.Fatalf("fallback failed: %#v", r)
+			})
+			r := lookupFixture(t, p, task, input)
+			if r.Status != tc.status || calls != tc.wantRequests || (r.Data != nil) != (tc.status == "ok") {
+				t.Fatalf("result=%#v requests=%d", r, calls)
+			}
+			if r.Data != nil && (!strings.Contains(r.Data.Link, "adcode=320106") || r.Data.Place.label() != "江苏省南京市鼓楼区") {
+				t.Fatalf("wrong source: %#v", r.Data)
+			}
+		})
+	}
+}
+
+func TestDailyWeatherDirectCityAndMunicipality(t *testing.T) {
+	for _, tc := range []struct{ query, name, province, city, district string }{
+		{`{"city":"南京","date":"tomorrow"}`, "南京", "江苏省", "南京市", ""},
+		{`{"province":"北京市","city":"北京","district":"海淀区","date":"tomorrow"}`, "北京海淀区", "北京市", "北京城区", "海淀区"},
+		{`{"province":"重庆市","district":"巫山县","date":"tomorrow"}`, "重庆市巫山县", "重庆市", "重庆郊县", "巫山县"},
+	} {
+		p, task := setupWeatherLookup(t, func(req *http.Request) (*http.Response, error) {
+			if req.URL.Query().Get("city") != tc.name {
+				t.Fatalf("unexpected request: %s", req.URL)
+			}
+			return jsonResponse(fmt.Sprintf(`{"province":%q,"city":%q,"district":%q,"report_time":"2026-11-24 18:55:00","forecast":[{"date":"2026-11-25","temp_max":15,"temp_min":4,"weather_day":"晴","weather_night":"晴"}]}`, tc.province, tc.city, tc.district)), nil
+		})
+		r := lookupFixture(t, p, task, tc.query)
+		if r.Status != "ok" || r.Data == nil || r.Data.Place.District != tc.district || task.run.Usage.Weather != 1 {
+			t.Fatalf("%s: %#v", tc.name, r)
+		}
+	}
+}
+
+func TestDailyWeatherRateLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		after     string
+		recover   bool
+		wantCalls int
+	}{
+		{"short wait", 429, "1", true, 2},
+		{"still limited", 429, "1", false, 2},
+		{"missing", 429, "", false, 1},
+		{"invalid", 429, "soon", false, 1},
+		{"too long", 429, "4", false, 1},
+		{"different status", 503, "1", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			p, task := setupWeatherLookup(t, func(req *http.Request) (*http.Response, error) {
+				calls++
+				deadline, ok := req.Context().Deadline()
+				if left := time.Until(deadline); !ok || left < 9*time.Second || left > 10*time.Second {
+					t.Fatalf("request timeout: %v", left)
 				}
-			} else if r.Status != "unavailable" || r.Data != nil {
-				t.Fatalf("invalid forecast was accepted: %#v", r)
+				res := jsonResponse(districtUAPIFixture)
+				if !tc.recover || calls == 1 {
+					res.StatusCode = tc.status
+					res.Header = http.Header{"Retry-After": {tc.after}}
+				}
+				return res, nil
+			})
+			if p.tools[weatherToolName].timeout != 20*time.Second {
+				t.Fatal("wrong tool timeout")
+			}
+			start := time.Now()
+			_, status, _ := p.resolveUAPI(context.Background(), task, forecastQuery{City: "南京", District: "鼓楼"})
+			if (status == "ok") != tc.recover || calls != tc.wantCalls || task.run.Usage.Weather != calls || calls > 1 && time.Since(start) < time.Second {
+				t.Fatalf("status=%s calls=%d usage=%d", status, calls, task.run.Usage.Weather)
 			}
 		})
 	}
@@ -218,7 +286,7 @@ func TestDailyWeatherUsesEachDateAndOriginalMessageTime(t *testing.T) {
 	host := &fakeHost{dir: t.TempDir()}
 	sentAt := time.Date(2026, 11, 23, 23, 59, 0, 0, messageZone)
 	now := sentAt.Add(2 * time.Minute)
-	var calls atomic.Int32
+	var calls, dataRequests atomic.Int32
 	p := pluginForTest(t, host, func() time.Time { return now }, func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Host {
 		case "api.deepseek.com":
@@ -251,7 +319,11 @@ func TestDailyWeatherUsesEachDateAndOriginalMessageTime(t *testing.T) {
 			}
 			return modelText("[SAY]\n" + "两天的逐日预报。"), nil
 		case "uapis.cn":
-			if req.URL.Query().Get("adcode") != "320106" {
+			if req.URL.Path != "/api/v1/misc/weather" {
+				return nil, fmt.Errorf("unexpected UAPI path: %s", req.URL.Path)
+			}
+			dataRequests.Add(1)
+			if req.URL.Query().Get("city") != "南京鼓楼" || req.URL.Query().Has("adcode") {
 				t.Errorf("wrong forecast place: %s", req.URL)
 			}
 			return jsonResponse(`{
@@ -274,53 +346,34 @@ func TestDailyWeatherUsesEachDateAndOriginalMessageTime(t *testing.T) {
 	message.MessageTime = sdk.Optional[time.Time]{State: sdk.Present, Value: sentAt}
 	deliverTest(t, p, message)
 	r := terminalRun(t, p, "103", stableID("chat:group-103:63"))
-	if r.Status != "sent" || r.Usage.Model != 2 || r.Usage.Tools != 2 || r.Usage.Weather != 2 {
+	if r.Status != "sent" || r.Usage.Model != 2 || r.Usage.Tools != 2 || r.Usage.Weather != 2 || dataRequests.Load() != 2 {
 		t.Fatalf("independent weather calls: %#v", r)
 	}
 }
 
 func TestDailyWeatherReturnsSameNameCandidates(t *testing.T) {
-	for _, tc := range []struct {
-		name, sources string
-		wantRequests  int
-	}{
-		{"UAPI", "uapi,open-meteo", 1},
-		{"Open-Meteo", "open-meteo", 1},
-		{"Open-Meteo after UAPI lookup fails", "uapi,open-meteo", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p, task := setupWeatherLookup(t, func(req *http.Request) (*http.Response, error) {
-				switch req.URL.Host + req.URL.Path {
-				case "uapis.cn/api/v1/misc/district":
-					if req.URL.Query().Get("keywords") != "鼓楼" || req.URL.Query().Get("level") != "district" {
-						t.Fatalf("unexpected district lookup: %s", req.URL)
-					}
-					if tc.wantRequests == 2 {
-						response := jsonResponse("{}")
-						response.StatusCode = http.StatusBadGateway
-						return response, nil
-					}
-					return jsonResponse(`{"total":2,"results":[
-						{"level":"district","country_code":"CN","province":"江苏省","city":"南京市","district":"鼓楼区","adcode":"320106"},
-						{"level":"district","country_code":"CN","province":"福建省","city":"福州市","district":"鼓楼区","adcode":"350102"}
-					]}`), nil
-				case "geocoding-api.open-meteo.com/v1/search":
-					return jsonResponse(`{"results":[
-						{"id":1,"name":"鼓楼","country_code":"CN","feature_code":"PPLA3","admin1":"江苏省","admin2":"南京市","latitude":32.05,"longitude":118.72},
-						{"id":2,"name":"鼓楼","country_code":"CN","feature_code":"ADM3","admin1":"福建省","admin2":"福州市","latitude":26.08,"longitude":119.30},
-						{"id":3,"name":"鼓楼","country_code":"CN","feature_code":"PPLA4","admin1":"北京市","admin2":"北京市","latitude":39.91,"longitude":116.40}
-					]}`), nil
-				default:
-					t.Fatalf("ambiguous place triggered a forecast: %s", req.URL)
-					return nil, nil
-				}
-			}, tc.sources)
-			r := lookupFixture(t, p, task, `{"district":"鼓楼","date":"tomorrow"}`)
-			if r.Status != "ambiguous_location" || len(r.Options) != 2 || r.Data != nil ||
-				!strings.Contains(r.Options[0], "南京") || !strings.Contains(r.Options[1], "福州") ||
-				task.run.Usage.Weather != tc.wantRequests {
-				t.Fatalf("same-name candidates = %#v (%d requests)", r, task.run.Usage.Weather)
+	p, task := setupWeatherLookup(t, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host + req.URL.Path {
+		case "uapis.cn/api/v1/misc/district":
+			if req.URL.Query().Get("keywords") != "鼓楼" || req.URL.Query().Get("level") != "district" {
+				t.Fatalf("unexpected district lookup: %s", req.URL)
 			}
-		})
+			return jsonResponse(`{"total":2,"results":[
+				{"level":"district","country_code":"CN","province":"江苏省","city":"南京市","district":"鼓楼区","adcode":"320106"},
+				{"level":"district","country_code":"CN","province":"福建省","city":"福州市","district":"鼓楼区","adcode":"350102"}
+			]}`), nil
+		default:
+			t.Fatalf("ambiguous place triggered a forecast: %s", req.URL)
+			return nil, nil
+		}
+	})
+	r := lookupFixture(t, p, task, `{"district":"鼓楼","date":"tomorrow"}`)
+	if r.Status != "ambiguous_location" || len(r.Options) != 2 || r.Data != nil ||
+		!strings.Contains(r.Options[0], "南京") || !strings.Contains(r.Options[1], "福州") ||
+		task.run.Usage.Weather != 1 {
+		t.Fatalf("same-name candidates = %#v (%d requests)", r, task.run.Usage.Weather)
+	}
+	if r := lookupFixture(t, p, task, `{"date":"tomorrow"}`); r.Status != "location_required" || task.run.Usage.Weather != 1 {
+		t.Fatalf("missing location: %#v", r)
 	}
 }

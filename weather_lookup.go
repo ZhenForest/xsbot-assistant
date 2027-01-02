@@ -13,7 +13,6 @@ import (
 )
 
 const weatherToolName = "get_weather"
-const defaultWeatherSources = "uapi,open-meteo"
 
 type forecastQuery struct {
 	Province string `json:"province"`
@@ -27,11 +26,10 @@ type forecastPlace struct {
 	City     string `json:"city,omitempty"`
 	District string `json:"district,omitempty"`
 	Adcode   string `json:"adcode,omitempty"`
-	point    *forecastPoint
 }
 
 func (p forecastPlace) label() string {
-	if p.Province == p.City {
+	if containsMunicipality(p.Province) && samePlace(p.Province, p.City) {
 		return p.City + p.District
 	}
 	return p.Province + p.City + p.District
@@ -48,7 +46,6 @@ type forecastData struct {
 	Source     string        `json:"source"`
 	Link       string        `json:"source_url"`
 	SourceTime time.Time     `json:"source_time"`
-	Backup     bool          `json:"backup,omitempty"`
 }
 
 type forecastResult struct {
@@ -62,19 +59,14 @@ type cachedForecast struct {
 	expires time.Time
 }
 
-type forecastCacheKey struct {
-	query   forecastQuery
-	sources string
-}
-
 func (p *assistant) registerWeatherTool() {
 	p.registerTool(registeredTool{
-		readOnly: true, keepHistory: true, timeout: 15 * time.Second, resultLimit: 8 << 10,
+		readOnly: true, keepHistory: true, timeout: 2 * uapiRequestTimeout, resultLimit: 8 << 10,
 		spec: toolFunction{
 			Name: weatherToolName,
-			Description: "Fetch a daily forecast for one city or district in Mainland China, within the next seven days including today. " +
+			Description: "Fetch a daily forecast from UAPI for one city or district in Mainland China, within the next seven days including today. " +
 				"Use the current message and earlier conversation to resolve the intended place and date. Omit unknown place levels and call separately for each place and date. " +
-				"A status of ok includes the forecast and source metadata. A status of ambiguous_location includes candidate place names in options.",
+				"Only status ok provides a verified UAPI forecast. Do not invent missing data. A status of ambiguous_location includes candidate place names in options.",
 			Schema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
@@ -193,21 +185,30 @@ func (p *assistant) getWeather(ctx context.Context, t *task, _ toolIdentity, raw
 	if !ok {
 		return json.Marshal(forecastResult{Status: "date_unsupported"})
 	}
-	order := firstNonempty(t.config.WeatherSources, defaultWeatherSources)
-	key := forecastCacheKey{query: arg, sources: normalizeWeatherSources(order)}
 	p.forecastsMu.Lock()
-	cached, found := p.forecasts[key]
+	cached, found := p.forecasts[arg]
 	p.forecastsMu.Unlock()
 	if found && now.Before(cached.expires) && freshForecast(cached.data.SourceTime, now) {
 		return json.Marshal(forecastResult{Status: "ok", Data: &cached.data})
 	}
-	data, status, options := p.lookupWeather(ctx, t, arg, tokens(key.sources))
-	if status != "ok" {
-		return json.Marshal(forecastResult{Status: status, Options: options})
+	place := forecastPlace{Province: arg.Province, City: arg.City, District: arg.District}
+	if place.City == "" && containsMunicipality(place.Province) {
+		place.City = place.Province
 	}
-	ttl := 10 * time.Minute
-	if data.Backup {
-		ttl = 2 * time.Minute
+	// A district alone can silently select the first of several namesakes.
+	var data forecastData
+	if place.City != "" {
+		data, err = p.forecastUAPI(ctx, t, place, arg.Date)
+	}
+	if place.City == "" || errors.Is(err, errForecastLocation) || errors.Is(err, httpStatus(404)) {
+		resolved, status, options := p.resolveUAPI(ctx, t, arg)
+		if status != "ok" {
+			return json.Marshal(forecastResult{Status: status, Options: options})
+		}
+		data, err = p.forecastUAPI(ctx, t, resolved, arg.Date)
+	}
+	if err != nil {
+		return json.Marshal(forecastResult{Status: "unavailable"})
 	}
 	p.forecastsMu.Lock()
 	for k, v := range p.forecasts {
@@ -216,14 +217,10 @@ func (p *assistant) getWeather(ctx context.Context, t *task, _ toolIdentity, raw
 		}
 	}
 	if len(p.forecasts) < 256 {
-		p.forecasts[key] = cachedForecast{data: data, expires: now.Add(ttl)}
+		p.forecasts[arg] = cachedForecast{data: data, expires: now.Add(10 * time.Minute)}
 	}
 	p.forecastsMu.Unlock()
 	return json.Marshal(forecastResult{Status: "ok", Data: &data})
-}
-
-func normalizeWeatherSources(s string) string {
-	return strings.Join(tokens(s), ",")
 }
 
 func freshForecast(issued, now time.Time) bool {

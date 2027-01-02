@@ -7,7 +7,6 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -101,12 +100,7 @@ func responseRetryDelay(res *http.Response, err error, attempt int) time.Duratio
 		}
 	}
 	delay := time.Second<<attempt + rand.N(250*time.Millisecond)
-	value := header.Get("Retry-After")
-	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
-		delay = max(delay, time.Duration(seconds)*time.Second)
-	} else if when, err := http.ParseTime(value); err == nil {
-		delay = max(delay, time.Until(when))
-	}
+	delay = max(delay, retryAfter(header.Get("Retry-After")))
 	if delay > 10*time.Second {
 		return 0
 	}

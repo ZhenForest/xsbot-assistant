@@ -17,7 +17,7 @@ import (
 )
 
 var Descriptor = sdk.Descriptor{
-	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.10.8",
+	ID: "xsbot-assistant", API: sdk.APIVersion, Name: "xsbot-assistant", Version: "0.10.9",
 	Description: "群聊、图文回复、文件生成、工具调用与定时群消息",
 }
 
@@ -89,7 +89,7 @@ type assistant struct {
 	imagesMu          sync.Mutex
 	images            map[imageKey]uploadedImage
 	forecastsMu       sync.Mutex
-	forecasts         map[forecastCacheKey]cachedForecast
+	forecasts         map[forecastQuery]cachedForecast
 }
 
 func New() sdk.Plugin { return newAssistant() }
@@ -108,7 +108,7 @@ func newAssistant() *assistant {
 		epochs:        make(map[string]uint64),
 		activeByGroup: make(map[string]*task),
 		images:        make(map[imageKey]uploadedImage),
-		forecasts:     make(map[forecastCacheKey]cachedForecast),
+		forecasts:     make(map[forecastQuery]cachedForecast),
 		client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("redirect_rejected")
 		}},

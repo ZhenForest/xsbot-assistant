@@ -10,6 +10,50 @@ import (
 	"testing"
 )
 
+func TestLegacyWeatherSourcesRemoved(t *testing.T) {
+	ctx := context.Background()
+	h := &fakeHost{dir: t.TempDir()}
+	legacy := struct {
+		config
+		Sources string `json:"weather_sources"`
+	}{defaultConfig(), "uapi,open-meteo"}
+	legacy.WeatherKey = "test-weather-key"
+	legacy.Groups = []groupSettings{{ID: "103", Tools: weatherToolName}}
+	path := filepath.Join(h.dir, "config.json")
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := pluginForTest(t, h, nil, nil)
+	view, err := p.Configuration(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range view.Fields {
+		if field.Key == "weather_sources" {
+			t.Fatal("obsolete weather source selector")
+		}
+	}
+	if strings.Contains(view.Values, "weather_sources") || strings.Contains(view.Values, legacy.WeatherKey) {
+		t.Fatal("obsolete setting or credential in configuration form")
+	}
+	if err := p.SaveConfiguration(ctx, view.Revision, view.Values); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := decodeStoredConfig(raw)
+	if err != nil || strings.Contains(string(raw), "weather_sources") || saved.WeatherKey != legacy.WeatherKey ||
+		len(saved.Groups) != 1 || saved.Groups[0].Tools != weatherToolName {
+		t.Fatalf("weather configuration migration failed: %v", err)
+	}
+}
+
 func TestGroupToolCheckboxes(t *testing.T) {
 	ctx := context.Background()
 	h := &fakeHost{dir: t.TempDir()}

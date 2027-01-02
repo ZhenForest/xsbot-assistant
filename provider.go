@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -142,6 +143,16 @@ func (content answerContent) singleText(limit int) string {
 func retryableHTTP(err error) bool {
 	var status httpStatus
 	return errors.As(err, &status) && (status == 408 || status == 429 || status >= 500 && status <= 599)
+}
+
+func retryAfter(value string) time.Duration {
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		return max(0, time.Until(when))
+	}
+	return 0
 }
 
 func waitContext(ctx context.Context, delay time.Duration) error {

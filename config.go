@@ -105,19 +105,18 @@ type modelProfile struct {
 }
 
 type serviceSettings struct {
-	PlanMin        int                `json:"min_schedule_minutes,omitempty"`
-	PlanLimit      int                `json:"group_schedule_limit,omitempty"`
-	Models         []modelProfile     `json:"models"`
-	WeatherSources string             `json:"weather_sources,omitempty"`
-	WeatherKey     string             `json:"weather_uapi_key,omitempty"`
-	InputBudget    int                `json:"input_budget"`
-	MaxTokens      int                `json:"max_tokens"`
-	MaxRounds      int                `json:"max_rounds"`
-	KeepRounds     int                `json:"keep_rounds"`
-	SummaryTokens  int                `json:"summary_tokens"`
-	ChatSeconds    int                `json:"chat_seconds"`
-	ToolMemory     toolMemorySettings `json:"tool_memory"`
-	Groups         []groupSettings    `json:"groups"`
+	PlanMin       int                `json:"min_schedule_minutes,omitempty"`
+	PlanLimit     int                `json:"group_schedule_limit,omitempty"`
+	Models        []modelProfile     `json:"models"`
+	WeatherKey    string             `json:"weather_uapi_key,omitempty"`
+	InputBudget   int                `json:"input_budget"`
+	MaxTokens     int                `json:"max_tokens"`
+	MaxRounds     int                `json:"max_rounds"`
+	KeepRounds    int                `json:"keep_rounds"`
+	SummaryTokens int                `json:"summary_tokens"`
+	ChatSeconds   int                `json:"chat_seconds"`
+	ToolMemory    toolMemorySettings `json:"tool_memory"`
+	Groups        []groupSettings    `json:"groups"`
 }
 
 type config struct {
@@ -225,9 +224,8 @@ func defaultConfig() config {
 	return config{
 		modelProfile: profile, Version: 1, Revision: newID(), Schedules: []schedule{},
 		serviceSettings: serviceSettings{
-			Models:         []modelProfile{profile},
-			WeatherSources: defaultWeatherSources,
-			InputBudget:    393216, MaxTokens: 8192,
+			Models:      []modelProfile{profile},
+			InputBudget: 393216, MaxTokens: 8192,
 			MaxRounds: 1000, KeepRounds: 100, SummaryTokens: 32768, ToolMemory: defaultToolMemory(),
 			ChatSeconds: 180, Groups: []groupSettings{},
 		},
@@ -238,9 +236,10 @@ func decodeStoredConfig(data []byte) (config, error) {
 	stored := struct {
 		config
 		modelProfile
-		LegacyPlans   json.RawMessage `json:"plans"`
-		LegacyTargets json.RawMessage `json:"targets"`
-		LegacyTimeout json.RawMessage `json:"plan_seconds"`
+		LegacyWeatherSources string          `json:"weather_sources"`
+		LegacyPlans          json.RawMessage `json:"plans"`
+		LegacyTargets        json.RawMessage `json:"targets"`
+		LegacyTimeout        json.RawMessage `json:"plan_seconds"`
 	}{config: config{
 		// Preserve the historical compression thresholds for pre-budget files.
 		serviceSettings: serviceSettings{MaxRounds: 40, KeepRounds: 4, ToolMemory: defaultToolMemory()},
@@ -398,19 +397,6 @@ func (p *assistant) validateConfig(c *config) error {
 	if !validSecret(c.WeatherKey) {
 		return errors.New("天气凭据格式无效")
 	}
-	if c.WeatherSources != "" {
-		sources := tokens(c.WeatherSources)
-		seen := map[string]bool{}
-		for _, name := range sources {
-			if (name != "uapi" && name != "open-meteo") || seen[name] {
-				return errors.New("天气来源只能填写 uapi、open-meteo，并按查询顺序排列")
-			}
-			seen[name] = true
-		}
-		if len(sources) == 0 {
-			return errors.New("请填写至少一个天气来源")
-		}
-	}
 	if c.InputBudget < 4096 || c.InputBudget > maxInputBudget {
 		return fmt.Errorf("聊天输入预算须为 4096—%d", maxInputBudget)
 	}
@@ -529,7 +515,6 @@ func (p *assistant) SaveConfiguration(ctx context.Context, revision, values stri
 	if err != nil {
 		return err
 	}
-	c.WeatherSources = firstNonempty(normalizeWeatherSources(c.WeatherSources), defaultWeatherSources)
 	for i := range c.Groups {
 		c.Groups[i].Tools = normalizeTokens(c.Groups[i].Tools)
 	}
@@ -575,7 +560,6 @@ func (p *assistant) configValues(c *config) ([]byte, error) {
 		m := &f.Models[i]
 		m.ModelKey, m.FilesKey, m.SearchKey = "", "", ""
 	}
-	f.WeatherSources = firstNonempty(f.WeatherSources, defaultWeatherSources)
 	for _, s := range c.Schedules {
 		f.Schedules = append(f.Schedules, p.scheduleView(s, p.now()))
 	}
